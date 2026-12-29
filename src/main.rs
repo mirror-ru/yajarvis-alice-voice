@@ -89,7 +89,6 @@ impl Plugin for StationVoice {
             result
         })
     }
-
 }
 
 #[tokio::main(flavor = "current_thread")]

@@ -7,7 +7,6 @@ pub const WS_TIMEOUT: Duration = Duration::from_secs(25);
 pub const LANG: &str = "ru-RU";
 pub const TTS_FORMAT: &str = "audio/x-pcm;bit=16;rate=24000";
 pub const TTS_RATE: u32 = 24_000;
-pub const STREAM_ID: u32 = 1;
 pub const CHUNK_CHARS: usize = 700;
 pub const MAX_TEXT_CHARS: usize = 8000;
 

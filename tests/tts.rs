@@ -17,11 +17,7 @@ async fn handle_speak(
     params: Value,
     settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
 ) -> Result<Value, String> {
-    let text = params["text"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_owned();
+    let text = params["text"].as_str().unwrap_or("").trim().to_owned();
     if text.is_empty() {
         return Err("Missing or empty 'text'".into());
     }

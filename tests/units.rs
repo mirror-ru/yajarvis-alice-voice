@@ -1,4 +1,3 @@
-
 use station_voice_rs::text::split_text;
 
 // --- split_text ---
@@ -24,7 +23,11 @@ fn parts_respect_limit_and_keep_all_text() {
     let text = "Первое предложение… Второе! Третье? Четвёртое без точки ".repeat(20);
     let parts = split_text(&text, 50);
 
-    assert!(parts.iter().all(|p| !p.is_empty() && p.chars().count() <= 50));
+    assert!(
+        parts
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().count() <= 50)
+    );
     let squash = |s: &str| s.split_whitespace().collect::<String>();
     assert_eq!(squash(&parts.concat()), squash(&text));
 }

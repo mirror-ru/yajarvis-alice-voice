@@ -2,13 +2,13 @@
 #![allow(dead_code)] // каждый тестовый файл использует только часть функций
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::future::Future;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 
 pub type Server = WebSocketStream<TcpStream>;
 
@@ -71,5 +71,9 @@ pub async fn reply_tts(ws: &mut Server, request: &Value, stream_id: u32, audio: 
     )
     .await;
     send_audio(ws, stream_id, audio).await;
-    send_json(ws, json!({"streamcontrol": {"streamId": stream_id, "action": 0}})).await;
+    send_json(
+        ws,
+        json!({"streamcontrol": {"streamId": stream_id, "action": 0}}),
+    )
+    .await;
 }
