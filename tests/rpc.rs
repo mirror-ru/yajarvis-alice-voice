@@ -29,6 +29,17 @@ async fn plugin_process_checks_route_for_each_utterance() {
         .await
         .unwrap();
     assert_eq!(init["api"], 2);
+    let voices = peer.call("tts.voices", json!(null), limit).await.unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let labels = manifest["settings"][0]["option_labels"]
+        .as_object()
+        .unwrap();
+    let voices = voices.as_array().unwrap();
+    assert_eq!(voices.len(), labels.len());
+    for voice in voices {
+        let id = voice["id"].as_str().unwrap();
+        assert_eq!(voice["name"], labels[id]);
+    }
     let request = json!({"text":"Привет", "stream":true});
     let error = peer
         .call("tts.speak", request.clone(), limit)

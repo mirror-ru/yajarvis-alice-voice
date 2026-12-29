@@ -117,7 +117,7 @@ impl Plugin for StationVoice {
                 "tts.speak" => self.speak(params).await,
                 "tts.voices" => Ok(VOICES
                     .iter()
-                    .map(|(id, name)| json!({"id": id, "name": name}))
+                    .map(|(id, name)| json!({"id": id, "name": format!("{name} ({id})")}))
                     .collect()),
                 _ => Err(format!("unsupported_method: {method}")),
             };

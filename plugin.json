@@ -22,8 +22,23 @@
         "shitova.us", "zahar", "ermil", "jane", "oksana",
         "kolya", "kostya", "valtz", "omazh", "alyss", "nastya", "sasha", "good_oksana"
       ],
+      "option_labels": {
+        "shitova.us": "Алиса (shitova.us)",
+        "zahar": "Захар (zahar)",
+        "ermil": "Ермил (ermil)",
+        "jane": "Джейн (jane)",
+        "oksana": "Оксана (oksana)",
+        "kolya": "Коля (kolya)",
+        "kostya": "Костя (kostya)",
+        "valtz": "Вальц (valtz)",
+        "omazh": "Омаж (omazh)",
+        "alyss": "Алисс (alyss)",
+        "nastya": "Настя (nastya)",
+        "sasha": "Саша (sasha)",
+        "good_oksana": "Оксана (мягкая) (good_oksana)"
+      },
       "default": "shitova.us",
-      "hint": "shitova.us = Алиса"
+      "hint": "Голос из профиля ассистента имеет приоритет."
     },
     {
       "key": "speed",
