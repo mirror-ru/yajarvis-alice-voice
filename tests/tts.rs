@@ -315,3 +315,18 @@ async fn missing_stream_id_cannot_claim_stream_zero() {
     assert!(err.contains("streamId"));
     server.await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn pending_urls_expire_without_new_requests() {
+    let server = station_voice_rs::tts::Server::start().await.unwrap();
+    let plugin = StationVoice::new(Settings::from_map(&Default::default()), server);
+    let request = json!({"text":"Привет", "stream":true});
+    for _ in 0..16 {
+        plugin.request("tts.speak", request.clone()).await.unwrap();
+    }
+    assert!(plugin.request("tts.speak", request.clone()).await.is_err());
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    plugin.request("tts.speak", request).await.unwrap();
+}

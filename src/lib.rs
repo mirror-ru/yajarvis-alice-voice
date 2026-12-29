@@ -54,7 +54,7 @@ impl StationVoice {
         if params["stream"] == true {
             return Ok(json!({
                 "stream": {
-                    "url": self.server.register(job),
+                    "url": self.server.register(job)?,
                     "method": "GET",
                     "rate": TTS_RATE,
                     "format": "pcm",
@@ -64,7 +64,7 @@ impl StationVoice {
             }));
         }
 
-        let pcm = tts::buffered(job).await?;
+        let pcm = self.server.buffered(job).await?;
         Ok(json!({"audio": STANDARD.encode(&pcm), "rate": TTS_RATE}))
     }
 }

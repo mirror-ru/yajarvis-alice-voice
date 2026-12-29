@@ -18,7 +18,7 @@ pub struct Job {
     pub ws_url: String,
 }
 
-pub async fn buffered(job: Job) -> Result<Vec<u8>, String> {
+async fn buffered(job: Job) -> Result<Vec<u8>, String> {
     let mut pcm = Vec::new();
     timeout(
         Duration::from_secs(55),
@@ -146,6 +146,9 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
     Ok(())
 }
 
+const JOB_TTL: Duration = Duration::from_secs(60);
+const MAX_PENDING: usize = 16;
+
 type Jobs = Arc<Mutex<HashMap<String, (Instant, Job)>>>;
 
 /// Локальный мост WebSocket -> HTTP chunked.
@@ -153,6 +156,7 @@ type Jobs = Arc<Mutex<HashMap<String, (Instant, Job)>>>;
 pub struct Server {
     port: u16,
     jobs: Jobs,
+    slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl Server {
@@ -161,12 +165,18 @@ impl Server {
         let port = listener.local_addr()?.port();
         let jobs = Jobs::default();
         let shared = jobs.clone();
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        let http_slots = slots.clone();
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((socket, _)) => {
+                        let Ok(permit) = http_slots.clone().try_acquire_owned() else {
+                            continue;
+                        };
                         let jobs = shared.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             if let Err(e) = serve(socket, jobs).await {
                                 eprintln!("[station-voice-rs] TTS stream: {e}");
                             }
@@ -179,15 +189,33 @@ impl Server {
                 }
             }
         });
-        Ok(Self { port, jobs })
+        Ok(Self { port, jobs, slots })
     }
 
-    pub fn register(&self, job: Job) -> String {
+    pub async fn buffered(&self, job: Job) -> Result<Vec<u8>, String> {
+        let _permit = self
+            .slots
+            .try_acquire()
+            .map_err(|_| "Слишком много запросов озвучки")?;
+        buffered(job).await
+    }
+
+    pub fn register(&self, job: Job) -> Result<String, String> {
         let token = ws::message_id();
         let mut jobs = self.jobs.lock().unwrap();
-        jobs.retain(|_, (created, _)| created.elapsed().as_secs() < 60);
+        if jobs.len() >= MAX_PENDING {
+            return Err("Слишком много ожидающих запросов озвучки".into());
+        }
         jobs.insert(token.clone(), (Instant::now(), job));
-        format!("http://127.0.0.1:{}/tts/{token}", self.port)
+        let pending = Arc::downgrade(&self.jobs);
+        let expired = token.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(JOB_TTL).await;
+            if let Some(jobs) = pending.upgrade() {
+                jobs.lock().unwrap().remove(&expired);
+            }
+        });
+        Ok(format!("http://127.0.0.1:{}/tts/{token}", self.port))
     }
 }
 
@@ -207,12 +235,14 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
         request.extend_from_slice(&buf[..n]);
     }
     let request = String::from_utf8_lossy(&request);
-    let token = request
-        .split_whitespace()
-        .nth(1)
+    let mut fields = request.split_whitespace();
+    let token = fields
+        .next()
+        .filter(|method| *method == "GET")
+        .and_then(|_| fields.next())
         .and_then(|path| path.strip_prefix("/tts/"));
     let job = token.and_then(|t| jobs.lock().unwrap().remove(t));
-    let Some((_, job)) = job else {
+    let Some((_, job)) = job.filter(|(created, _)| created.elapsed() < JOB_TTL) else {
         return socket
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await

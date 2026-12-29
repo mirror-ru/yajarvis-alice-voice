@@ -12,6 +12,9 @@ base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 serde = "1.0.230"
 
+[dev-dependencies]
+tokio = { version = "1.35", features = ["test-util"] }
+
 [profile.release]
 opt-level = "z"
 lto = "fat"
