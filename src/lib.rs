@@ -106,6 +106,10 @@ fn only_direct_network_route_is_supported() {
 }
 
 impl Plugin for StationVoice {
+    fn stop(&self) {
+        self.server.stop();
+    }
+
     fn configure(&self, settings: Map<String, Value>) {
         *self.settings.write().unwrap() = Settings::from_map(&settings);
     }

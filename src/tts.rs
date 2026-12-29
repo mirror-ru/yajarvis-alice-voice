@@ -196,6 +196,7 @@ type Jobs = Arc<Mutex<HashMap<String, (Instant, Job)>>>;
 /// Локальный мост WebSocket -> HTTP chunked.
 #[derive(Clone)]
 pub struct Server {
+    shutdown: tokio::sync::watch::Sender<bool>,
     port: u16,
     jobs: Jobs,
     slots: Arc<tokio::sync::Semaphore>,
@@ -212,16 +213,24 @@ impl Server {
         let http_slots = slots.clone();
         let idle = Idle::default();
         let http_idle = idle.clone();
+        let (shutdown, mut stopped) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
+            let mut clients = tokio::task::JoinSet::new();
             loop {
-                match listener.accept().await {
+                let accepted = tokio::select! {
+                    biased;
+                    _ = stopped.changed() => break,
+                    _ = clients.join_next(), if !clients.is_empty() => continue,
+                    result = listener.accept() => result,
+                };
+                match accepted {
                     Ok((socket, _)) => {
                         let Ok(permit) = http_slots.clone().try_acquire_owned() else {
                             continue;
                         };
                         let jobs = shared.clone();
                         let idle = http_idle.clone();
-                        tokio::spawn(async move {
+                        clients.spawn(async move {
                             let _permit = permit;
                             if let Err(e) = serve(socket, jobs, idle).await {
                                 eprintln!("[station-voice-rs] TTS stream: {e}");
@@ -230,12 +239,16 @@ impl Server {
                     }
                     Err(e) => {
                         eprintln!("[station-voice-rs] accept: {e}");
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                        tokio::select! {
+                            _ = stopped.changed() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        }
                     }
                 }
             }
         });
         Ok(Self {
+            shutdown,
             port,
             jobs,
             slots,
@@ -243,17 +256,33 @@ impl Server {
         })
     }
 
+    pub fn stop(&self) {
+        self.shutdown.send_replace(true);
+        self.jobs.lock().unwrap().clear();
+        self.idle.lock().unwrap().take();
+    }
+
     pub async fn buffered(&self, job: Job) -> Result<Vec<u8>, String> {
+        let mut stopped = self.shutdown.subscribe();
+        if *stopped.borrow() {
+            return Err("Плагин остановлен".into());
+        }
         let _permit = self
             .slots
             .try_acquire()
             .map_err(|_| "Слишком много запросов озвучки")?;
-        buffered(job, &self.idle).await
+        tokio::select! {
+            _ = stopped.changed() => Err("Плагин остановлен".into()),
+            result = buffered(job, &self.idle) => result,
+        }
     }
 
     pub fn register(&self, job: Job) -> Result<String, String> {
         let token = ws::message_id();
         let mut jobs = self.jobs.lock().unwrap();
+        if *self.shutdown.borrow() {
+            return Err("Плагин остановлен".into());
+        }
         if jobs.len() >= MAX_PENDING {
             return Err("Слишком много ожидающих запросов озвучки".into());
         }

@@ -74,12 +74,18 @@ async fn handle_speak(
     params: Value,
     settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
 ) -> Result<Value, String> {
+    test_plugin(settings)
+        .await
+        .request("tts.speak", params)
+        .await
+}
+
+async fn test_plugin(settings: &std::sync::Arc<tokio::sync::Mutex<Value>>) -> StationVoice {
     let config = settings.lock().await;
-    let plugin = StationVoice::new(
+    StationVoice::new(
         Settings::from_map(config.as_object().unwrap()),
         station_voice_rs::tts::Server::start().await.unwrap(),
-    );
-    plugin.request("tts.speak", params).await
+    )
 }
 
 #[tokio::test]
@@ -306,9 +312,11 @@ async fn oversized_audio_fails_before_end_of_stream() {
 
 async fn open_stream(
     settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
-) -> tokio::net::TcpStream {
+) -> (StationVoice, tokio::net::TcpStream) {
     use tokio::io::AsyncWriteExt;
-    let response = handle_speak(json!({"text":"Привет", "stream":true}), settings)
+    let plugin = test_plugin(settings).await;
+    let response = plugin
+        .request("tts.speak", json!({"text":"Привет", "stream":true}))
         .await
         .unwrap();
     let url = response["stream"]["url"]
@@ -322,7 +330,36 @@ async fn open_stream(
         .write_all(format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
         .await
         .unwrap();
-    socket
+    (plugin, socket)
+}
+
+#[tokio::test]
+async fn stop_cancels_active_stream_and_rejects_new_jobs() {
+    use tokio::io::AsyncReadExt;
+    let (settings, server) = mock_server(|mut ws| async move {
+        let req = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+        send_audio(&mut ws, 1, &[1, 2]).await;
+        finish(ws).await;
+    }).await;
+    let (plugin, mut socket) = open_stream(&settings).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut received = Vec::new();
+        while !received.ends_with(b"2\r\n\x01\x02\r\n") {
+            assert_ne!(socket.read_buf(&mut received).await.unwrap(), 0);
+        }
+        plugin.stop();
+        server.await.unwrap();
+        assert_eq!(socket.read(&mut [0; 1]).await.unwrap(), 0);
+        assert!(
+            plugin
+                .request("tts.speak", json!({"text":"Привет","stream":true}))
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -334,7 +371,7 @@ async fn disconnect_cancels_wait_for_first_audio() {
         finish(ws).await;
     })
     .await;
-    let socket = open_stream(&settings).await;
+    let (_plugin, socket) = open_stream(&settings).await;
     waiting.await.unwrap();
     drop(socket);
     tokio::time::timeout(std::time::Duration::from_secs(2), server)
@@ -355,7 +392,7 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
         send_json(&mut ws,json!({"streamcontrol":{"streamId":1,"action":0}})).await;
         finish(ws).await;
     }).await;
-    let mut socket = open_stream(&settings).await;
+    let (_plugin, mut socket) = open_stream(&settings).await;
     let mut received = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while !received.ends_with(b"2\r\n\x01\x02\r\n") {
@@ -449,7 +486,7 @@ async fn http_distinguishes_failure_before_and_after_audio() {
             send_json(&mut ws, json!({"directive":{"header":{"name":"Error"},"payload":{"error":{"message":"отказ"}}}})).await;
             finish(ws).await;
         }).await;
-        let mut socket = open_stream(&settings).await;
+        let (_plugin, mut socket) = open_stream(&settings).await;
         let mut response = Vec::new();
         socket.read_to_end(&mut response).await.unwrap();
         if started {
