@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::sync::RwLock;
 
 pub struct StationVoice {
+    host: Option<jarvis_plugin_sdk::process::HostLink>,
     settings: RwLock<Settings>,
     server: tts::Server,
 }
@@ -18,9 +19,15 @@ pub struct StationVoice {
 impl StationVoice {
     pub fn new(settings: Settings, server: tts::Server) -> Self {
         Self {
+            host: None,
             settings: RwLock::new(settings),
             server,
         }
+    }
+
+    pub fn with_host(mut self, host: jarvis_plugin_sdk::process::HostLink) -> Self {
+        self.host = Some(host);
+        self
     }
 
     fn settings(&self) -> Settings {
@@ -34,6 +41,9 @@ impl StationVoice {
         }
         if text.is_empty() {
             return Err("Missing or empty 'text'".into());
+        }
+        if let Some(host) = &self.host {
+            check_route(&host.network().await?)?;
         }
         let settings = self.settings();
         // Голос из профиля важнее, если он наш; иначе берём из настроек плагина
@@ -64,6 +74,35 @@ impl StationVoice {
         let pcm = self.server.buffered(job).await?;
         Ok(json!({"audio": STANDARD.encode(&pcm), "rate": TTS_RATE}))
     }
+}
+
+fn check_route(route: &Value) -> Result<(), String> {
+    if let Some(error) = route["error"].as_str() {
+        return Err(format!("Сеть YaJarvis: {error}"));
+    }
+    if route["socks"].is_string() {
+        return Err("Для озвучки отключите VPN в настройках плагина «Модель Алиса»".into());
+    }
+    if route.as_object().is_some_and(|map| map.is_empty()) {
+        return Ok(());
+    }
+    Err("Неизвестный сетевой маршрут YaJarvis".into())
+}
+
+#[test]
+fn only_direct_network_route_is_supported() {
+    assert!(check_route(&json!({})).is_ok());
+    assert!(
+        check_route(&json!({"socks":"127.0.0.1:1234"}))
+            .unwrap_err()
+            .contains("VPN")
+    );
+    assert!(
+        check_route(&json!({"error":"нет сети"}))
+            .unwrap_err()
+            .contains("нет сети")
+    );
+    assert!(check_route(&Value::Null).is_err());
 }
 
 impl Plugin for StationVoice {
