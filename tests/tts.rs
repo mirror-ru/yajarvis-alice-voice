@@ -217,3 +217,70 @@ async fn oversized_audio_fails_before_end_of_stream() {
     assert!(err.contains("слишком длинный"));
     server.await.unwrap();
 }
+
+async fn open_stream(
+    settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
+) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let response = handle_speak(json!({"text":"Привет", "stream":true}), settings)
+        .await
+        .unwrap();
+    let url = response["stream"]["url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap();
+    let (address, path) = url.split_once('/').unwrap();
+    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    socket
+        .write_all(format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn disconnect_cancels_wait_for_first_audio() {
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    let (settings, server) = mock_server(|mut ws| async move {
+        recv_json(&mut ws).await;
+        ready.send(()).unwrap();
+        finish(ws).await;
+    })
+    .await;
+    let socket = open_stream(&settings).await;
+    waiting.await.unwrap();
+    drop(socket);
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn http_delivers_first_chunk_before_synthesis_finishes() {
+    use tokio::io::AsyncReadExt;
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    let (settings, server) = mock_server(|mut ws| async move {
+        let req = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+        send_audio(&mut ws, 1, &[1,2]).await;
+        paused.await.unwrap();
+        send_json(&mut ws,json!({"streamcontrol":{"streamId":1,"action":0}})).await;
+        finish(ws).await;
+    }).await;
+    let mut socket = open_stream(&settings).await;
+    let mut received = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !received.ends_with(b"2\r\n\x01\x02\r\n") {
+            assert_ne!(socket.read_buf(&mut received).await.unwrap(), 0);
+        }
+    })
+    .await
+    .unwrap();
+    assert!(received.starts_with(b"HTTP/1.1 200"));
+    resume.send(()).unwrap();
+    socket.read_to_end(&mut received).await.unwrap();
+    assert!(received.ends_with(b"0\r\n\r\n"));
+    server.await.unwrap();
+}

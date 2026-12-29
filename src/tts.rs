@@ -21,12 +21,12 @@ pub async fn buffered(job: Job) -> Result<Vec<u8>, String> {
     Ok(pcm)
 }
 
-enum Output<'a> {
+enum Output<'a, 'b> {
     Buffer(&'a mut Vec<u8>),
-    Http(&'a mut TcpStream, bool),
+    Http(&'a mut tokio::net::tcp::WriteHalf<'b>, bool),
 }
 
-impl Output<'_> {
+impl Output<'_, '_> {
     async fn write(&mut self, pcm: &[u8]) -> Result<(), String> {
         match self {
             Self::Buffer(buffer) => {
@@ -53,7 +53,7 @@ impl Output<'_> {
     }
 }
 
-async fn synthesize(job: Job, out: &mut Output<'_>) -> Result<(), String> {
+async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
     let mut socket = ws::connect(&job.ws_url).await?;
     let mut total = 0usize;
 
@@ -186,8 +186,13 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
             .map_err(io);
     };
 
-    let mut output = Output::Http(&mut socket, false);
-    if let Err(error) = synthesize(job, &mut output).await {
+    let (mut reader, mut writer) = socket.split();
+    let mut output = Output::Http(&mut writer, false);
+    let result = tokio::select! {
+        _ = reader.read(&mut buf) => return Ok(()),
+        result = synthesize(job, &mut output) => result,
+    };
+    if let Err(error) = result {
         if matches!(output, Output::Http(_, false)) {
             socket
                 .write_all(
@@ -198,6 +203,6 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
         }
         return Err(error);
     }
-    socket.write_all(b"0\r\n\r\n").await.map_err(io)?;
-    socket.shutdown().await.map_err(io)
+    writer.write_all(b"0\r\n\r\n").await.map_err(io)?;
+    writer.shutdown().await.map_err(io)
 }
