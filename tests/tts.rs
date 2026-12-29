@@ -144,9 +144,39 @@ async fn empty_audio_is_reported_in_response() {
 }
 
 #[tokio::test]
-async fn close_frame_becomes_error() {
+async fn reconnects_once_before_first_audio() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let mut first_id = Value::Null;
+        for attempt in 0..2 {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let req = recv_json(&mut ws).await;
+            assert_eq!(req["event"]["payload"]["text"], "Привет.");
+            let id = &req["event"]["header"]["messageId"];
+            if attempt == 0 {
+                first_id = id.clone();
+                ws.close(None).await.unwrap();
+            } else {
+                assert_ne!(id, &first_id);
+                reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+            }
+        }
+    });
+    let response = handle_speak(json!({"text":"Привет."}), &config)
+        .await
+        .unwrap();
+    assert_eq!(audio_of(&response), [1, 2]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn close_after_audio_is_not_retried() {
     let (settings, _server) = mock_server(|mut ws| async move {
-        recv(&mut ws).await;
+        let req = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+        send_audio(&mut ws, 1, &[1,2]).await;
         ws.close(None).await.unwrap();
         finish(ws).await;
     })

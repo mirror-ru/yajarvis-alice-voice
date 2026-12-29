@@ -28,6 +28,7 @@ where
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let handle = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
+        drop(listener);
         script(accept_async(tcp).await.unwrap()).await
     });
     (settings(&url), handle)

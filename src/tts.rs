@@ -6,10 +6,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use tokio::time::{Duration, Instant, timeout, timeout_at};
+use tokio_tungstenite::tungstenite::Message;
 
 const FIRST_AUDIO: Duration = Duration::from_secs(25);
 const AUDIO_GAP: Duration = Duration::from_secs(12);
-use tokio_tungstenite::tungstenite::Message;
 
 pub struct Job {
     pub text: String,
@@ -63,9 +63,13 @@ impl Output<'_, '_> {
 
 async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
     let mut deadline = Instant::now() + FIRST_AUDIO;
+    let mut retry_available = true;
     let mut socket = ws::connect(&job.ws_url).await?;
 
-    for part in split_text(&job.text, CHUNK_CHARS) {
+    let parts = split_text(&job.text, CHUNK_CHARS);
+    let mut parts = parts.iter();
+    let mut next = parts.next();
+    'segment: while let Some(part) = next {
         let mut total = 0usize;
         let msg_id = ws::message_id();
         let request = json!({
@@ -82,7 +86,15 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
         loop {
             let frame = timeout_at(deadline, ws::recv(&mut socket))
                 .await
-                .map_err(|_| "UniProxy не передал звук или конец потока вовремя")??;
+                .map_err(|_| "UniProxy не передал звук или конец потока вовремя")?;
+            if retry_available && matches!(frame, Ok(None | Some(Message::Close(_))) | Err(_)) {
+                retry_available = false;
+                socket = timeout_at(deadline, ws::connect(&job.ws_url))
+                    .await
+                    .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
+                continue 'segment;
+            }
+            let frame = frame?;
             match frame.ok_or("Connection closed")? {
                 Message::Text(t) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else {
@@ -125,6 +137,7 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                 Message::Binary(data) if data.len() > 4 => {
                     let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                     if stream_id == Some(sid) {
+                        retry_available = false;
                         total += data.len() - 4;
                         timeout(AUDIO_GAP, out.write(&data[4..]))
                             .await
@@ -142,6 +155,7 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
         if total % 2 != 0 {
             return Err("Неполный сэмпл PCM16".into());
         }
+        next = parts.next();
     }
     Ok(())
 }
