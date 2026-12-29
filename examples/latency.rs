@@ -19,15 +19,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Сейчас в Москве три часа пятнадцать минут.",
         "В пятницу будет облачно. Утром ожидается небольшой дождь, а к вечеру ветер стихнет.",
     ];
-    let delays = [0, 1, 4, 7, 9, 1, 4, 7, 9, 1, 4, 7, 9];
+    let compare = std::env::args().any(|arg| arg == "--compare");
+    let delays = if compare {
+        vec![0; 12]
+    } else {
+        vec![0, 1, 4, 7, 9, 1, 4, 7, 9, 1, 4, 7, 9]
+    };
     for (index, delay) in delays.into_iter().enumerate() {
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        let warm = compare && index % 2 == 1;
+        let phrase = if compare {
+            index / 2 % phrases.len()
+        } else {
+            index % phrases.len()
+        };
+        if compare {
+            let event = if warm {
+                "dialog.thinking"
+            } else {
+                "dialog.listening"
+            };
+            plugin
+                .request(
+                    "event",
+                    json!({"type":event,"engine":"classic","profile":"p1"}),
+                )
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+        }
         let start = Instant::now();
         let reply = plugin
-            .request(
-                "tts.speak",
-                json!({"stream":true,"text":phrases[index % phrases.len()]}),
-            )
+            .request("tts.speak", json!({"stream":true,"text":phrases[phrase]}))
             .await?;
         let url = reply["stream"]["url"]
             .as_str()
@@ -69,12 +91,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("Синтез не завершён".into());
         }
         println!(
-            "Пауза {delay} с, фраза {}, первый PCM: {:?}, полный ответ: {:?}, байт: {}",
-            index % phrases.len(),
+            "Пауза {delay} с, подготовка {warm}, фраза {phrase}, первый PCM: {:?}, полный ответ: {:?}, байт: {}",
             first,
             start.elapsed(),
             response.len()
         );
+        if compare {
+            plugin
+                .request(
+                    "event",
+                    json!({"type":"dialog.ended","engine":"classic","profile":"p1"}),
+                )
+                .await?;
+        }
     }
     Ok(())
 }
