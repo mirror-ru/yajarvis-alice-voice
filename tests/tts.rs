@@ -349,3 +349,29 @@ fn invalid_saved_settings_use_defaults() {
     assert_eq!(settings.speed, 1.0);
     assert_eq!(settings.voice, "shitova.us");
 }
+
+#[tokio::test]
+async fn http_distinguishes_failure_before_and_after_audio() {
+    use tokio::io::AsyncReadExt;
+    for started in [false, true] {
+        let (settings, server) = mock_server(move |mut ws| async move {
+            let req = recv_json(&mut ws).await;
+            if started {
+                send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+                send_audio(&mut ws, 1, &[1,2]).await;
+            }
+            send_json(&mut ws, json!({"directive":{"header":{"name":"Error"},"payload":{"error":{"message":"отказ"}}}})).await;
+            finish(ws).await;
+        }).await;
+        let mut socket = open_stream(&settings).await;
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).await.unwrap();
+        if started {
+            assert!(response.starts_with(b"HTTP/1.1 200"));
+            assert!(response.ends_with(b"2\r\n\x01\x02\r\n"));
+        } else {
+            assert!(response.starts_with(b"HTTP/1.1 502"));
+        }
+        server.await.unwrap();
+    }
+}
