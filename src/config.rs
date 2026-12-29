@@ -3,6 +3,7 @@ use std::time::Duration;
 
 pub const DEFAULT_WS_URL: &str = "wss://uniproxy.alice.yandex.net/uni.ws";
 pub const DEFAULT_VOICE: &str = "shitova.us";
+pub const PROFILE_VOICE: &str = "profile";
 pub const WS_TIMEOUT: Duration = Duration::from_secs(25);
 pub const LANG: &str = "ru-RU";
 pub const TTS_FORMAT: &str = "audio/x-pcm;bit=16;rate=24000";
@@ -53,7 +54,7 @@ impl Settings {
                 .get("voice")
                 .and_then(Value::as_str)
                 .filter(|voice| VOICES.iter().any(|(id, _)| id == voice))
-                .unwrap_or(DEFAULT_VOICE)
+                .unwrap_or(PROFILE_VOICE)
                 .to_owned(),
             speed,
             ws_url: text("ws_url", DEFAULT_WS_URL),

@@ -6,10 +6,7 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
     let mut config = Settings::from_map(&Default::default());
     let address = listener.local_addr().unwrap();
     config.ws_url = format!("ws://{address}");
-    let plugin = StationVoice::new(
-        config,
-        alice_voice::tts::Server::start().await.unwrap(),
-    );
+    let plugin = StationVoice::new(config, alice_voice::tts::Server::start().await.unwrap());
     let server = tokio::spawn(async move {
         for count in [2, 1] {
             let (socket, _) = listener.accept().await.unwrap();
@@ -35,17 +32,17 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
             let voice = if text == "Вторая" {
                 "zahar"
             } else {
-                "shitova.us"
+                "profile"
             };
             let url = format!("ws://{address}");
             plugin.configure(
-                json!({"speed":speed,"ws_url":url})
+                json!({"speed":speed,"ws_url":url,"voice":voice})
                     .as_object()
                     .unwrap()
                     .clone(),
             );
             let response = plugin
-                .request("tts.speak", json!({"text":text,"voice":voice}))
+                .request("tts.speak", json!({"text":text,"voice":"shitova.us"}))
                 .await
                 .unwrap();
             assert_eq!(audio_of(&response), [1, 2]);
@@ -56,11 +53,11 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
     .unwrap();
 }
 
+use alice_voice::{StationVoice, config::Settings};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::*;
 use jarvis_plugin_sdk::Plugin;
 use serde_json::{Value, json};
-use alice_voice::{StationVoice, config::Settings};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -470,7 +467,7 @@ fn invalid_saved_settings_use_defaults() {
     let data = json!({"speed":"NaN","voice":"unknown"});
     let settings = Settings::from_map(data.as_object().unwrap());
     assert_eq!(settings.speed, 1.0);
-    assert_eq!(settings.voice, "shitova.us");
+    assert_eq!(settings.voice, "profile");
 }
 
 #[tokio::test]

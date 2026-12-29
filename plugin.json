@@ -19,10 +19,12 @@
       "label": "Голос",
       "type": "select",
       "options": [
+        "profile",
         "shitova.us", "alyss", "valtz", "jane", "ermil", "zahar", "kolya",
         "kostya", "nastya", "oksana", "good_oksana", "omazh", "sasha"
       ],
       "option_labels": {
+        "profile": "Из профиля ассистента",
         "shitova.us": "Алиса (shitova.us)",
         "alyss": "Алисс (alyss)",
         "valtz": "Вальц (valtz)",
@@ -37,8 +39,8 @@
         "omazh": "Омаж (omazh)",
         "sasha": "Саша (sasha)"
       },
-      "default": "shitova.us",
-      "hint": "Голос из профиля ассистента имеет приоритет."
+      "default": "profile",
+      "hint": "Выберите «Из профиля ассистента» для разных голосов у ассистентов. Конкретный голос здесь применяется ко всем профилям."
     },
     {
       "key": "speed",

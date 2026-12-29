@@ -13,8 +13,12 @@ fn manifest_voice_options_match_plugin_catalog() {
         .iter()
         .map(|&(id, _)| id)
         .collect();
-    assert_eq!(voice["options"], serde_json::json!(ids));
-    assert_eq!(voice["default"], alice_voice::config::DEFAULT_VOICE);
+    assert_eq!(voice["options"][0], alice_voice::config::PROFILE_VOICE);
+    assert_eq!(
+        voice["options"].as_array().unwrap()[1..],
+        serde_json::json!(ids).as_array().unwrap()[..]
+    );
+    assert_eq!(voice["default"], alice_voice::config::PROFILE_VOICE);
 }
 
 // --- split_text ---

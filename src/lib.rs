@@ -46,11 +46,15 @@ impl StationVoice {
             check_route(&host.network().await?)?;
         }
         let settings = self.settings();
-        // Голос из профиля важнее, если он наш; иначе берём из настроек плагина
-        let voice = params["voice"]
-            .as_str()
-            .filter(|v| VOICES.iter().any(|(id, _)| id == v))
-            .map_or(settings.voice, str::to_owned);
+        let voice = if settings.voice == PROFILE_VOICE {
+            params["voice"]
+                .as_str()
+                .filter(|v| VOICES.iter().any(|(id, _)| id == v))
+                .unwrap_or(DEFAULT_VOICE)
+                .to_owned()
+        } else {
+            settings.voice
+        };
         let job = tts::Job {
             text: text.to_owned(),
             voice,

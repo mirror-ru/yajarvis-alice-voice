@@ -35,7 +35,8 @@ async fn plugin_process_checks_route_for_each_utterance() {
         .as_object()
         .unwrap();
     let voices = voices.as_array().unwrap();
-    assert_eq!(voices.len(), labels.len());
+    assert_eq!(voices.len() + 1, labels.len());
+    assert!(labels.contains_key("profile"));
     for voice in voices {
         let id = voice["id"].as_str().unwrap();
         assert_eq!(voice["name"], labels[id]);
