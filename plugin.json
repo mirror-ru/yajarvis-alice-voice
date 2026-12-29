@@ -1,11 +1,11 @@
 {
-  "id": "station-voice-rs",
+  "id": "alice-voice",
   "name": "Модель Алиса",
   "version": "0.2.0",
   "description": "Алиса и другие голоса Яндекс Станции озвучат ответы YaJarvis через uniproxy. Потоковое воспроизведение и настройка темпа, без отдельного API-ключа.",
   "kind": "rust",
   "api": 2,
-  "main": "station-voice-rs",
+  "main": "alice-voice",
   "arch": "arm64",
   "provides": ["tts"],
   "permissions": ["network"],

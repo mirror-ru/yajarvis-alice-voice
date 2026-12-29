@@ -233,12 +233,12 @@ impl Server {
                         clients.spawn(async move {
                             let _permit = permit;
                             if let Err(e) = serve(socket, jobs, idle).await {
-                                eprintln!("[station-voice-rs] TTS stream: {e}");
+                                eprintln!("[alice-voice] TTS stream: {e}");
                             }
                         });
                     }
                     Err(e) => {
-                        eprintln!("[station-voice-rs] accept: {e}");
+                        eprintln!("[alice-voice] accept: {e}");
                         tokio::select! {
                             _ = stopped.changed() => break,
                             _ = tokio::time::sleep(Duration::from_secs(1)) => {}

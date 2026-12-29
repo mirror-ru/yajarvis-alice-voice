@@ -8,7 +8,7 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
     config.ws_url = format!("ws://{address}");
     let plugin = StationVoice::new(
         config,
-        station_voice_rs::tts::Server::start().await.unwrap(),
+        alice_voice::tts::Server::start().await.unwrap(),
     );
     let server = tokio::spawn(async move {
         for count in [2, 1] {
@@ -60,7 +60,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::*;
 use jarvis_plugin_sdk::Plugin;
 use serde_json::{Value, json};
-use station_voice_rs::{StationVoice, config::Settings};
+use alice_voice::{StationVoice, config::Settings};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -84,7 +84,7 @@ async fn test_plugin(settings: &std::sync::Arc<tokio::sync::Mutex<Value>>) -> St
     let config = settings.lock().await;
     StationVoice::new(
         Settings::from_map(config.as_object().unwrap()),
-        station_voice_rs::tts::Server::start().await.unwrap(),
+        alice_voice::tts::Server::start().await.unwrap(),
     )
 }
 
@@ -441,7 +441,7 @@ async fn missing_stream_id_cannot_claim_stream_zero() {
 
 #[tokio::test(start_paused = true)]
 async fn pending_urls_expire_without_new_requests() {
-    let server = station_voice_rs::tts::Server::start().await.unwrap();
+    let server = alice_voice::tts::Server::start().await.unwrap();
     let plugin = StationVoice::new(Settings::from_map(&Default::default()), server);
     let request = json!({"text":"Привет", "stream":true});
     for _ in 0..16 {

@@ -6,7 +6,7 @@ use tokio::process::Command;
 
 #[tokio::test]
 async fn plugin_process_checks_route_for_each_utterance() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_station-voice-rs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_alice-voice"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

@@ -1,7 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jarvis_plugin_sdk::Plugin;
 use serde_json::json;
-use station_voice_rs::{StationVoice, config::*, text::split_text, tts::Server};
+use alice_voice::{StationVoice, config::*, text::split_text, tts::Server};
 
 async fn samples(plugin: &StationVoice, text: &str) -> Vec<i16> {
     let response = plugin

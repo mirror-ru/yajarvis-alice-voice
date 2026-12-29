@@ -1,14 +1,14 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use jarvis_plugin_sdk::Plugin;
 use serde_json::json;
-use station_voice_rs::{StationVoice, config::Settings, tts::Server};
+use alice_voice::{StationVoice, config::Settings, tts::Server};
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let plugin = StationVoice::new(
         Settings::from_map(&Default::default()),
         Server::start().await.unwrap(),
     );
-    let voices = station_voice_rs::config::VOICES
+    let voices = alice_voice::config::VOICES
         .iter()
         .map(|&(id, _)| (id, 1.0));
     for (voice, speed) in voices.chain([

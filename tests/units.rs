@@ -1,4 +1,4 @@
-use station_voice_rs::text::split_text;
+use alice_voice::text::split_text;
 
 #[test]
 fn manifest_voice_options_match_plugin_catalog() {
@@ -9,12 +9,12 @@ fn manifest_voice_options_match_plugin_catalog() {
         .iter()
         .find(|field| field["key"] == "voice")
         .unwrap();
-    let ids: Vec<_> = station_voice_rs::config::VOICES
+    let ids: Vec<_> = alice_voice::config::VOICES
         .iter()
         .map(|&(id, _)| id)
         .collect();
     assert_eq!(voice["options"], serde_json::json!(ids));
-    assert_eq!(voice["default"], station_voice_rs::config::DEFAULT_VOICE);
+    assert_eq!(voice["default"], alice_voice::config::DEFAULT_VOICE);
 }
 
 // --- split_text ---

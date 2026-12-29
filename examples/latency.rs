@@ -1,6 +1,6 @@
 use jarvis_plugin_sdk::Plugin;
 use serde_json::json;
-use station_voice_rs::{StationVoice, config::Settings, tts::Server};
+use alice_voice::{StationVoice, config::Settings, tts::Server};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},

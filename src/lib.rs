@@ -126,7 +126,7 @@ impl Plugin for StationVoice {
                 _ => Err(format!("unsupported_method: {method}")),
             };
             if let Err(e) = &result {
-                eprintln!("[station-voice-rs] {method}: {e}");
+                eprintln!("[alice-voice] {method}: {e}");
             }
             result
         })

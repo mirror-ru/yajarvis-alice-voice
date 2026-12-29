@@ -1,6 +1,6 @@
 /target
 /.cargo
 # Упаковки плагина
-station-voice-rs
+alice-voice
 /*.zip
 /build
