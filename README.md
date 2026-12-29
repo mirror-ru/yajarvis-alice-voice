@@ -32,10 +32,3 @@ cargo build --release --target aarch64-unknown-linux-musl
 - [Исследование API Станции (PR #139)](https://github.com/newfpv/YaJarvis/pull/139) — анализ протокола WebSocket `uniproxy` и форматов бинарных кадров.
 - [YaJarvis](https://github.com/newfpv/YaJarvis) — проект и Plugin SDK.
 
-## Лицензия
-
-Проект распространяется под лицензией GPL-3.
-
-Copyright (c) 2026 [matveybardack]
-
-Плагин является независимой разработкой сообщества и не является официальным продуктом Яндекса. Изменения внутреннего API могут повлиять на его работу.
