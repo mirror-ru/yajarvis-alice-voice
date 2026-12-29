@@ -1,0 +1,54 @@
+use jarvis_plugin_sdk::process::rpc::Peer;
+use serde_json::json;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+#[tokio::test]
+async fn plugin_process_checks_route_for_each_utterance() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_station-voice-rs"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let routes = [json!({"socks":"127.0.0.1:1234"}), json!({})].into_iter();
+    let routes = std::sync::Mutex::new(routes);
+    let peer = Peer::open(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        Box::new(move |_, method, _| {
+            assert_eq!(method, "network");
+            let route = routes.lock().unwrap().next().unwrap();
+            Box::pin(async move { Ok(route) })
+        }),
+    );
+    let limit = Duration::from_secs(5);
+    let init = peer
+        .call("init", json!({"api":2,"settings":{}}), limit)
+        .await
+        .unwrap();
+    assert_eq!(init["api"], 2);
+    let request = json!({"text":"Привет", "stream":true});
+    let error = peer
+        .call("tts.speak", request.clone(), limit)
+        .await
+        .unwrap_err();
+    assert!(error.contains("VPN"));
+    let result = peer.call("tts.speak", request, limit).await.unwrap();
+    assert!(
+        result["stream"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://127.0.0.1:")
+    );
+    peer.call("shutdown", json!(null), limit).await.unwrap();
+    peer.close();
+    assert!(
+        tokio::time::timeout(limit, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
