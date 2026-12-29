@@ -407,6 +407,77 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
 }
 
 #[tokio::test]
+async fn dialog_keeps_connection_through_playback_and_releases_it_on_end() {
+    let (settings, server) = mock_server(|mut ws| async move {
+        for id in 1..=2 {
+            let req = recv_json(&mut ws).await;
+            reply_tts(&mut ws, &req, id, &[1, 2]).await;
+        }
+        finish(ws).await;
+    })
+    .await;
+    let plugin = test_plugin(&settings).await;
+    let event = |kind, profile| {
+        plugin.request(
+            "event",
+            json!({"type":kind,"profile":profile,"engine":"classic"}),
+        )
+    };
+    let request = json!({"text":"Привет"});
+    event("dialog.thinking", "p1").await.unwrap();
+    plugin.request("tts.speak", request.clone()).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    event("dialog.speaking_end", "p1").await.unwrap();
+    event("dialog.ended", "p2").await.unwrap();
+    tokio::time::advance(std::time::Duration::from_secs(50)).await;
+    tokio::time::resume();
+    plugin.request("tts.speak", request).await.unwrap();
+    event("dialog.ended", "p1").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn completed_synthesis_cannot_restore_connection_after_dialog_ends() {
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    let (settings, server) = mock_server(|mut ws| async move {
+        let req = recv_json(&mut ws).await;
+        ready.send(()).unwrap();
+        paused.await.unwrap();
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+        finish(ws).await;
+    })
+    .await;
+    let plugin = test_plugin(&settings).await;
+    plugin
+        .request("event", json!({"type":"dialog.listening","profile":"p1"}))
+        .await
+        .unwrap();
+    let speak = plugin.request("tts.speak", json!({"text":"Привет"}));
+    let end = async {
+        waiting.await.unwrap();
+        plugin
+            .request(
+                "event",
+                json!({"type":"dialog.ended","profile":"p1","reason":"stop"}),
+            )
+            .await
+            .unwrap();
+        resume.send(()).unwrap();
+    };
+    let (response, ()) = tokio::join!(speak, end);
+    assert_eq!(audio_of(&response.unwrap()), [1, 2]);
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn connection_survives_a_nine_second_pause_but_expires_after_twenty_seconds() {
     let (settings, server) = mock_server(|mut ws| async move {
         for id in 1..=2 {

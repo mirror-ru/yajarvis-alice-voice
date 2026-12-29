@@ -122,6 +122,10 @@ impl Plugin for StationVoice {
         let method = method.to_owned();
         Box::pin(async move {
             let result = match method.as_str() {
+                "event" => {
+                    self.server.dialog_event(&params);
+                    Ok(Value::Null)
+                }
                 "tts.speak" => self.speak(params).await,
                 "tts.voices" => Ok(VOICES
                     .iter()

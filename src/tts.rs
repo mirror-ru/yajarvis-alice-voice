@@ -62,14 +62,66 @@ impl Output<'_, '_> {
 }
 
 const IDLE_TTL: Duration = Duration::from_secs(20);
-type Idle = Arc<Mutex<Option<(Instant, String, ws::Ws)>>>;
+// YaJarvis ждёт продолжения разговора до 60 с. Запас нужен на доставку событий.
+const DIALOG_TTL: Duration = Duration::from_secs(75);
+
+struct Connection {
+    url: String,
+    socket: ws::Ws,
+    expires: Instant,
+    timer: tokio::task::AbortHandle,
+}
+
+#[derive(Default)]
+struct Session {
+    profile: Option<String>,
+    generation: u64,
+    connection: Option<Connection>,
+}
+
+type Idle = Arc<Mutex<Session>>;
+
+impl Session {
+    fn take_connection(&mut self) -> Option<Connection> {
+        let connection = self.connection.take()?;
+        connection.timer.abort();
+        Some(connection)
+    }
+
+    fn end_dialog(&mut self) {
+        self.profile = None;
+        self.generation += 1;
+        self.take_connection();
+    }
+
+    fn event(&mut self, kind: &str, profile: &str) {
+        match kind {
+            "dialog.listening" | "dialog.thinking" | "dialog.speaking_start" => {
+                if self.profile.as_deref() != Some(profile) {
+                    self.end_dialog();
+                    self.profile = Some(profile.to_owned());
+                }
+            }
+            "dialog.speaking_end" if self.profile.as_deref() == Some(profile) => {
+                if let Some(connection) = &mut self.connection {
+                    connection.expires = Instant::now() + DIALOG_TTL;
+                }
+            }
+            "dialog.ended" if self.profile.as_deref() == Some(profile) => self.end_dialog(),
+            _ => {}
+        }
+    }
+}
 
 async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(), String> {
     let mut deadline = Instant::now() + FIRST_AUDIO;
     let mut retry_available = true;
-    let cached = idle.lock().unwrap().take();
+    let (generation, cached) = {
+        let mut session = idle.lock().unwrap();
+        (session.generation, session.take_connection())
+    };
     let mut socket = match cached {
-        Some((since, url, socket)) if since.elapsed() < IDLE_TTL && url == job.ws_url => socket,
+        Some(c) if c.expires > Instant::now() && c.url == job.ws_url => c.socket,
         _ => ws::connect(&job.ws_url).await?,
     };
 
@@ -173,18 +225,43 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         next = parts.next();
     }
     // Возвращаем соединение только после полного ответа, включая конец последней части.
-    let since = Instant::now();
-    *idle.lock().unwrap() = Some((since, job.ws_url, socket));
-    let cached = Arc::downgrade(idle);
-    tokio::spawn(async move {
-        tokio::time::sleep_until(since + IDLE_TTL).await;
-        if let Some(idle) = cached.upgrade() {
-            let mut slot = idle.lock().unwrap();
-            if slot.as_ref().is_some_and(|(time, _, _)| *time == since) {
-                slot.take();
-            }
+    {
+        let mut session = idle.lock().unwrap();
+        // Пока шёл синтез, разговор мог закончиться или смениться профиль.
+        if generation != session.generation {
+            return Ok(());
         }
-    });
+        let ttl = if session.profile.is_some() {
+            DIALOG_TTL
+        } else {
+            IDLE_TTL
+        };
+        let expires = Instant::now() + ttl;
+        session.take_connection();
+        let cached = Arc::downgrade(idle);
+        let timer = tokio::spawn(async move {
+            let mut deadline = expires;
+            loop {
+                tokio::time::sleep_until(deadline).await;
+                let Some(idle) = cached.upgrade() else { break };
+                let mut session = idle.lock().unwrap();
+                let Some(connection) = &session.connection else {
+                    break;
+                };
+                if connection.expires <= Instant::now() {
+                    session.connection = None;
+                    break;
+                }
+                deadline = connection.expires;
+            }
+        });
+        session.connection = Some(Connection {
+            url: job.ws_url,
+            socket,
+            expires,
+            timer: timer.abort_handle(),
+        });
+    }
     Ok(())
 }
 
@@ -256,10 +333,16 @@ impl Server {
         })
     }
 
+    pub fn dialog_event(&self, params: &Value) {
+        if let (Some(kind), Some(profile)) = (params["type"].as_str(), params["profile"].as_str()) {
+            self.idle.lock().unwrap().event(kind, profile);
+        }
+    }
+
     pub fn stop(&self) {
         self.shutdown.send_replace(true);
         self.jobs.lock().unwrap().clear();
-        self.idle.lock().unwrap().take();
+        self.idle.lock().unwrap().end_dialog();
     }
 
     pub async fn buffered(&self, job: Job) -> Result<Vec<u8>, String> {

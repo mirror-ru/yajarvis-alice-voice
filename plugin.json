@@ -8,7 +8,7 @@
   "main": "alice-voice",
   "arch": "arm64",
   "provides": ["tts"],
-  "permissions": ["network"],
+  "permissions": ["network", "events"],
   "network_allow": ["uniproxy.alice.yandex.net", "127.0.0.1"],
   "min_core": "0.11.9",
   "category": "assistant",
