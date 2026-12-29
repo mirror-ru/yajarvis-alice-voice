@@ -18,7 +18,10 @@
       "key": "voice",
       "label": "Голос",
       "type": "select",
-      "options": ["shitova.us", "zahar", "ermil", "jane", "oksana"],
+      "options": [
+        "shitova.us", "zahar", "ermil", "jane", "oksana",
+        "kolya", "kostya", "valtz", "omazh", "alyss", "nastya", "sasha", "good_oksana"
+      ],
       "default": "shitova.us",
       "hint": "shitova.us = Алиса"
     },

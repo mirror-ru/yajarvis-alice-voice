@@ -14,8 +14,16 @@ pub const VOICES: &[(&str, &str)] = &[
     ("shitova.us", "Алиса"),
     ("zahar", "Захар"),
     ("ermil", "Ермил"),
-    ("jane", "Jane"),
+    ("jane", "Джейн"),
     ("oksana", "Оксана"),
+    ("kolya", "Коля"),
+    ("kostya", "Костя"),
+    ("valtz", "Вальц"),
+    ("omazh", "Омаж"),
+    ("alyss", "Алисс"),
+    ("nastya", "Настя"),
+    ("sasha", "Саша"),
+    ("good_oksana", "Оксана (мягкая)"),
 ];
 
 #[derive(Clone)]

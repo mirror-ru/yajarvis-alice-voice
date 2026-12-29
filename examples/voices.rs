@@ -8,16 +8,14 @@ async fn main() {
         Settings::from_map(&Default::default()),
         Server::start().await.unwrap(),
     );
-    for (voice, speed) in [
-        ("shitova.us", 1.0),
-        ("zahar", 1.0),
-        ("ermil", 1.0),
-        ("jane", 1.0),
-        ("oksana", 1.0),
+    let voices = station_voice_rs::config::VOICES
+        .iter()
+        .map(|&(id, _)| (id, 1.0));
+    for (voice, speed) in voices.chain([
         ("shitova.us", 0.8),
         ("shitova.us", 1.3),
         ("shitova.us", 1.0),
-    ] {
+    ]) {
         plugin.configure(json!({"speed":speed}).as_object().unwrap().clone());
         let response = plugin
             .request(

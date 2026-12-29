@@ -1,5 +1,22 @@
 use station_voice_rs::text::split_text;
 
+#[test]
+fn manifest_voice_options_match_plugin_catalog() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let voice = manifest["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "voice")
+        .unwrap();
+    let ids: Vec<_> = station_voice_rs::config::VOICES
+        .iter()
+        .map(|&(id, _)| id)
+        .collect();
+    assert_eq!(voice["options"], serde_json::json!(ids));
+    assert_eq!(voice["default"], station_voice_rs::config::DEFAULT_VOICE);
+}
+
 // --- split_text ---
 
 #[test]
