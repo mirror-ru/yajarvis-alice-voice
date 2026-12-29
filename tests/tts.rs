@@ -501,6 +501,41 @@ async fn failed_preconnect_allows_normal_synthesis() {
 }
 
 #[tokio::test]
+async fn silent_preconnected_socket_is_replaced_before_first_audio() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&config).await;
+    plugin
+        .request(
+            "event",
+            json!({"type":"dialog.thinking","engine":"classic","profile":"p1"}),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let (first, _) = listener.accept().await.unwrap();
+        let mut silent = tokio_tungstenite::accept_async(first).await.unwrap();
+        let server = tokio::spawn(async move {
+            let original = recv_json(&mut silent).await;
+            finish(silent).await;
+            let (second, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(second).await.unwrap();
+            let retry = recv_json(&mut ws).await;
+            assert_eq!(original["event"]["payload"], retry["event"]["payload"]);
+            reply_tts(&mut ws, &retry, 1, &[1, 2]).await;
+        });
+        let result = plugin
+            .request("tts.speak", json!({"text":"Ответ"}))
+            .await
+            .unwrap();
+        assert_eq!(audio_of(&result), [1, 2]);
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn stalled_preconnect_is_abandoned_when_speech_is_ready() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = settings(&format!("ws://{}", listener.local_addr().unwrap()));

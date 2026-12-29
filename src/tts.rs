@@ -129,21 +129,22 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         let mut session = idle.lock().unwrap();
         (session.generation, session.take_connection())
     };
-    let mut reused = false;
-    let mut socket = match cached {
+    let prepared = match cached {
         Some(c) if c.expires > Instant::now() && c.url == job.ws_url => match c.socket {
-            Socket::Ready(socket) => {
-                reused = true;
-                socket
-            }
-            Socket::Connecting(pending) => match timeout(PRECONNECT_WAIT, pending).await {
-                Ok(Ok(socket)) => socket,
-                _ => timeout_at(deadline, ws::connect(&job.ws_url))
-                    .await
-                    .map_err(|_| "Таймаут подключения к UniProxy")??,
-            },
+            Socket::Ready(socket) => Some(socket),
+            Socket::Connecting(pending) => timeout(PRECONNECT_WAIT, pending)
+                .await
+                .ok()
+                .and_then(Result::ok),
         },
-        _ => ws::connect(&job.ws_url).await?,
+        _ => None,
+    };
+    let mut reused = prepared.is_some();
+    let mut socket = match prepared {
+        Some(socket) => socket,
+        None => timeout_at(deadline, ws::connect(&job.ws_url))
+            .await
+            .map_err(|_| "Таймаут подключения к UniProxy")??,
     };
 
     let parts = split_text(&job.text, CHUNK_CHARS);
