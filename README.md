@@ -1,4 +1,4 @@
-# Голос Станции (Rust) для YaJarvis
+# Модель Алиса для YaJarvis
 
 Плагин синтеза речи (TTS) через WebSocket API Яндекс Станции (`uniproxy`) для кастомных пайплайнов YaJarvis.
 
