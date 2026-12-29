@@ -39,26 +39,26 @@
 
 ## Тесты и сборка на Windows
 
-Запускайте команды в PowerShell из корня репозитория. Установите Git, стабильный Rust через rustup и инструменты MSVC для x64 с Windows SDK. При первом запуске Cargo загрузит зависимости, в том числе SDK YaJarvis с GitHub.
+Из корня проекта в PowerShell. Нужны Git, Rust через rustup, MSVC x64 и Windows SDK.
 
 ### Тесты
+
+Все тесты работают локально с имитатором UniProxy.
 
 ```powershell
 cargo test --locked
 ```
 
-Тесты используют локальный имитатор UniProxy. Колонка и доступ к Яндексу не нужны. Для проверки только обмена с процессом плагина запустите `cargo test --locked --test rpc`.
-
 ### Сборка для ARM64
 
-Установите Zig 0.17.1 и добавьте каталог с `zig.exe` в PATH. Один раз выполните команды подготовки.
+Разовая подготовка. Добавьте Zig 0.17.1 в PATH и выполните команды.
 
 ```powershell
 rustup target add aarch64-unknown-linux-musl
 cargo install cargo-zigbuild --version 0.25.1 --locked
 ```
 
-Для каждой сборки выполните следующие команды.
+Сборка и упаковка `jarvis-plugin-arm64.zip` в корне проекта.
 
 ```powershell
 cargo zigbuild --locked --release --target aarch64-unknown-linux-musl
@@ -68,9 +68,7 @@ $binary = 'target\aarch64-unknown-linux-musl\release\alice-voice'
 Compress-Archive -LiteralPath $binary, 'plugin.json' -DestinationPath 'jarvis-plugin-arm64.zip' -Force
 ```
 
-Готовый `jarvis-plugin-arm64.zip` появится в корне проекта. Внутри архива должны лежать два файла без вложенных папок — `alice-voice` и `plugin.json`.
-
-После загрузки зависимостей можно запускать `cargo test` и `cargo zigbuild` с флагом `--offline`.
+После загрузки зависимостей добавьте `--offline` к `cargo test` или `cargo zigbuild` для работы без сети.
 
 ## Благодарности и первоисточники
 
