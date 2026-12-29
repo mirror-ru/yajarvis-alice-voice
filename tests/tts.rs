@@ -66,7 +66,7 @@ async fn returns_audio_of_own_stream_only() {
     assert_eq!(req["event"]["header"]["namespace"], "TTS");
     assert_eq!(req["event"]["header"]["name"], "Generate");
     assert_eq!(req["event"]["payload"]["text"], "Привет.");
-    assert_eq!(req["event"]["payload"]["voice"], "test.voice");
+    assert_eq!(req["event"]["payload"]["voice"], "zahar");
     assert_eq!(
         req["event"]["payload"]["format"],
         "audio/x-pcm;bit=16;rate=24000"
@@ -329,4 +329,23 @@ async fn pending_urls_expire_without_new_requests() {
     tokio::time::advance(std::time::Duration::from_secs(61)).await;
     tokio::task::yield_now().await;
     plugin.request("tts.speak", request).await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_text_is_rejected_before_stream_registration() {
+    let err = handle_speak(
+        json!({"text":"я".repeat(8001),"stream":true}),
+        &settings("ws://127.0.0.1:1"),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("8000"));
+}
+
+#[test]
+fn invalid_saved_settings_use_defaults() {
+    let data = json!({"speed":"NaN","voice":"unknown"});
+    let settings = Settings::from_map(data.as_object().unwrap());
+    assert_eq!(settings.speed, 1.0);
+    assert_eq!(settings.voice, "shitova.us");
 }

@@ -28,13 +28,10 @@ impl StationVoice {
     }
 
     async fn speak(&self, params: Value) -> Result<Value, String> {
-        let text: String = params["text"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .chars()
-            .take(MAX_TEXT_CHARS)
-            .collect();
+        let text = params["text"].as_str().unwrap_or("").trim();
+        if text.chars().nth(MAX_TEXT_CHARS).is_some() {
+            return Err(format!("Текст превышает лимит в {MAX_TEXT_CHARS} символов"));
+        }
         if text.is_empty() {
             return Err("Missing or empty 'text'".into());
         }
@@ -45,7 +42,7 @@ impl StationVoice {
             .filter(|v| VOICES.iter().any(|(id, _)| id == v))
             .map_or(settings.voice, str::to_owned);
         let job = tts::Job {
-            text,
+            text: text.to_owned(),
             voice,
             speed: settings.speed,
             ws_url: settings.ws_url,

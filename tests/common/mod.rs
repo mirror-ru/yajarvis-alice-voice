@@ -13,7 +13,7 @@ use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
 pub type Server = WebSocketStream<TcpStream>;
 
 pub fn settings(ws_url: &str) -> Arc<Mutex<Value>> {
-    Arc::new(Mutex::new(json!({"voice": "test.voice", "ws_url": ws_url})))
+    Arc::new(Mutex::new(json!({"voice": "zahar", "ws_url": ws_url})))
 }
 
 /// Поднимает локальный сервер на одно подключение.

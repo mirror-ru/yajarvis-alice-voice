@@ -37,10 +37,16 @@ impl Settings {
         let speed = map
             .get("speed")
             .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok()))
+            .filter(|value| value.is_finite())
             .unwrap_or(1.0)
             .clamp(0.8, 1.3);
         Self {
-            voice: text("voice", DEFAULT_VOICE),
+            voice: map
+                .get("voice")
+                .and_then(Value::as_str)
+                .filter(|voice| VOICES.iter().any(|(id, _)| id == voice))
+                .unwrap_or(DEFAULT_VOICE)
+                .to_owned(),
             speed,
             ws_url: text("ws_url", DEFAULT_WS_URL),
         }
