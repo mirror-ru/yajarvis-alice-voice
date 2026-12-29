@@ -1,5 +1,39 @@
 mod common;
 
+#[tokio::test]
+async fn reuses_only_completed_connections_and_recovers_after_close() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = Settings::from_map(&Default::default());
+    config.ws_url = format!("ws://{}", listener.local_addr().unwrap());
+    let plugin = StationVoice::new(
+        config,
+        station_voice_rs::tts::Server::start().await.unwrap(),
+    );
+    let server = tokio::spawn(async move {
+        for count in [2, 1] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            for _ in 0..count {
+                let req = recv_json(&mut ws).await;
+                reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+            }
+            ws.close(None).await.unwrap();
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for text in ["Первая", "Вторая", "Третья"] {
+            let response = plugin
+                .request("tts.speak", json!({"text":text}))
+                .await
+                .unwrap();
+            assert_eq!(audio_of(&response), [1, 2]);
+        }
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::*;
 use jarvis_plugin_sdk::Plugin;

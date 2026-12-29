@@ -18,11 +18,11 @@ pub struct Job {
     pub ws_url: String,
 }
 
-async fn buffered(job: Job) -> Result<Vec<u8>, String> {
+async fn buffered(job: Job, idle: &Idle) -> Result<Vec<u8>, String> {
     let mut pcm = Vec::new();
     timeout(
         Duration::from_secs(55),
-        synthesize(job, &mut Output::Buffer(&mut pcm)),
+        synthesize(job, &mut Output::Buffer(&mut pcm), idle),
     )
     .await
     .map_err(|_| "Превышено время синтеза без потока")??;
@@ -61,10 +61,17 @@ impl Output<'_, '_> {
     }
 }
 
-async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
+const IDLE_TTL: Duration = Duration::from_secs(8);
+type Idle = Arc<Mutex<Option<(Instant, String, ws::Ws)>>>;
+
+async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(), String> {
     let mut deadline = Instant::now() + FIRST_AUDIO;
     let mut retry_available = true;
-    let mut socket = ws::connect(&job.ws_url).await?;
+    let cached = idle.lock().unwrap().take();
+    let mut socket = match cached {
+        Some((since, url, socket)) if since.elapsed() < IDLE_TTL && url == job.ws_url => socket,
+        _ => ws::connect(&job.ws_url).await?,
+    };
 
     let parts = split_text(&job.text, CHUNK_CHARS);
     let mut parts = parts.iter();
@@ -78,9 +85,17 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                 "payload": {"text": part, "voice": job.voice, "lang": LANG, "format": TTS_FORMAT, "speed": job.speed}
             }
         });
-        timeout_at(deadline, ws::send_json(&mut socket, request))
+        let sent = timeout_at(deadline, ws::send_json(&mut socket, request))
             .await
-            .map_err(|_| "Таймаут отправки текста в UniProxy")??;
+            .map_err(|_| "Таймаут отправки текста в UniProxy")?;
+        if sent.is_err() && retry_available {
+            retry_available = false;
+            socket = timeout_at(deadline, ws::connect(&job.ws_url))
+                .await
+                .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
+            continue 'segment;
+        }
+        sent?;
         let mut stream_id: Option<u32> = None;
 
         loop {
@@ -157,6 +172,19 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
         }
         next = parts.next();
     }
+    // Возвращаем соединение только после полного ответа, включая конец последней части.
+    let since = Instant::now();
+    *idle.lock().unwrap() = Some((since, job.ws_url, socket));
+    let cached = Arc::downgrade(idle);
+    tokio::spawn(async move {
+        tokio::time::sleep_until(since + IDLE_TTL).await;
+        if let Some(idle) = cached.upgrade() {
+            let mut slot = idle.lock().unwrap();
+            if slot.as_ref().is_some_and(|(time, _, _)| *time == since) {
+                slot.take();
+            }
+        }
+    });
     Ok(())
 }
 
@@ -171,6 +199,7 @@ pub struct Server {
     port: u16,
     jobs: Jobs,
     slots: Arc<tokio::sync::Semaphore>,
+    idle: Idle,
 }
 
 impl Server {
@@ -181,6 +210,8 @@ impl Server {
         let shared = jobs.clone();
         let slots = Arc::new(tokio::sync::Semaphore::new(4));
         let http_slots = slots.clone();
+        let idle = Idle::default();
+        let http_idle = idle.clone();
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
@@ -189,9 +220,10 @@ impl Server {
                             continue;
                         };
                         let jobs = shared.clone();
+                        let idle = http_idle.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            if let Err(e) = serve(socket, jobs).await {
+                            if let Err(e) = serve(socket, jobs, idle).await {
                                 eprintln!("[station-voice-rs] TTS stream: {e}");
                             }
                         });
@@ -203,7 +235,12 @@ impl Server {
                 }
             }
         });
-        Ok(Self { port, jobs, slots })
+        Ok(Self {
+            port,
+            jobs,
+            slots,
+            idle,
+        })
     }
 
     pub async fn buffered(&self, job: Job) -> Result<Vec<u8>, String> {
@@ -211,7 +248,7 @@ impl Server {
             .slots
             .try_acquire()
             .map_err(|_| "Слишком много запросов озвучки")?;
-        buffered(job).await
+        buffered(job, &self.idle).await
     }
 
     pub fn register(&self, job: Job) -> Result<String, String> {
@@ -233,7 +270,7 @@ impl Server {
     }
 }
 
-async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
+async fn serve(mut socket: TcpStream, jobs: Jobs, idle: Idle) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
@@ -267,7 +304,7 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
     let mut output = Output::Http(&mut writer, false);
     let result = tokio::select! {
         _ = reader.read(&mut buf) => return Ok(()),
-        result = synthesize(job, &mut output) => result,
+        result = synthesize(job, &mut output, &idle) => result,
     };
     if let Err(error) = result {
         if matches!(output, Output::Http(_, false)) {
