@@ -4,7 +4,8 @@ mod common;
 async fn reuses_only_completed_connections_and_recovers_after_close() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = Settings::from_map(&Default::default());
-    config.ws_url = format!("ws://{}", listener.local_addr().unwrap());
+    let address = listener.local_addr().unwrap();
+    config.ws_url = format!("ws://{address}");
     let plugin = StationVoice::new(
         config,
         station_voice_rs::tts::Server::start().await.unwrap(),
@@ -13,8 +14,16 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
         for count in [2, 1] {
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-            for _ in 0..count {
+            for index in 0..count {
                 let req = recv_json(&mut ws).await;
+                let payload = &req["event"]["payload"];
+                if index == 1 {
+                    assert_eq!(payload["voice"], "zahar");
+                    assert_eq!(payload["speed"], 1.3);
+                } else {
+                    assert_eq!(payload["voice"], "shitova.us");
+                    assert_eq!(payload["speed"], 1.0);
+                }
                 reply_tts(&mut ws, &req, 1, &[1, 2]).await;
             }
             ws.close(None).await.unwrap();
@@ -22,8 +31,21 @@ async fn reuses_only_completed_connections_and_recovers_after_close() {
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         for text in ["Первая", "Вторая", "Третья"] {
+            let speed = if text == "Вторая" { 1.3 } else { 1.0 };
+            let voice = if text == "Вторая" {
+                "zahar"
+            } else {
+                "shitova.us"
+            };
+            let url = format!("ws://{address}");
+            plugin.configure(
+                json!({"speed":speed,"ws_url":url})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
             let response = plugin
-                .request("tts.speak", json!({"text":text}))
+                .request("tts.speak", json!({"text":text,"voice":voice}))
                 .await
                 .unwrap();
             assert_eq!(audio_of(&response), [1, 2]);
