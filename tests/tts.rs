@@ -375,3 +375,14 @@ async fn http_distinguishes_failure_before_and_after_audio() {
         server.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn stream_failure_does_not_request_a_second_synthesis() {
+    let response = handle_speak(
+        json!({"text":"Привет", "stream":true}),
+        &settings("ws://127.0.0.1:1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response["fallback_on_error"], false);
+}

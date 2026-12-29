@@ -57,7 +57,7 @@ impl StationVoice {
                     "format": "pcm",
                     "timeout_ms": 30000
                 },
-                "fallback_on_error": true
+                "fallback_on_error": false
             }));
         }
 
