@@ -61,7 +61,7 @@ impl Output<'_, '_> {
     }
 }
 
-const IDLE_TTL: Duration = Duration::from_secs(8);
+const IDLE_TTL: Duration = Duration::from_secs(20);
 type Idle = Arc<Mutex<Option<(Instant, String, ws::Ws)>>>;
 
 async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(), String> {

@@ -389,7 +389,7 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
         send_json(&mut ws,json!({"streamcontrol":{"streamId":1,"action":0}})).await;
         finish(ws).await;
     }).await;
-    let (_plugin, mut socket) = open_stream(&settings).await;
+    let (plugin, mut socket) = open_stream(&settings).await;
     let mut received = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while !received.ends_with(b"2\r\n\x01\x02\r\n") {
@@ -402,7 +402,34 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
     resume.send(()).unwrap();
     socket.read_to_end(&mut received).await.unwrap();
     assert!(received.ends_with(b"0\r\n\r\n"));
+    plugin.stop();
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn connection_survives_a_nine_second_pause_but_expires_after_twenty_seconds() {
+    let (settings, server) = mock_server(|mut ws| async move {
+        for id in 1..=2 {
+            let req = recv_json(&mut ws).await;
+            reply_tts(&mut ws, &req, id, &[1, 2]).await;
+        }
+        finish(ws).await;
+    })
+    .await;
+    let plugin = test_plugin(&settings).await;
+    let request = json!({"text":"Привет"});
+    plugin.request("tts.speak", request.clone()).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(9)).await;
+    tokio::time::resume();
+    plugin.request("tts.speak", request).await.unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(21)).await;
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]
