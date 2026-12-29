@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+
 use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -15,8 +15,45 @@ pub struct Job {
     pub ws_url: String,
 }
 
-/// Отправляет PCM в канал по мере прихода кадров.
-pub async fn synthesize(job: Job, out: mpsc::UnboundedSender<Vec<u8>>) -> Result<(), String> {
+pub async fn buffered(job: Job) -> Result<Vec<u8>, String> {
+    let mut pcm = Vec::new();
+    synthesize(job, &mut Output::Buffer(&mut pcm)).await?;
+    Ok(pcm)
+}
+
+enum Output<'a> {
+    Buffer(&'a mut Vec<u8>),
+    Http(&'a mut TcpStream, bool),
+}
+
+impl Output<'_> {
+    async fn write(&mut self, pcm: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Buffer(buffer) => {
+                if buffer.len() + pcm.len() > 3_000_000 {
+                    return Err("Текст слишком длинный для озвучки без потока".into());
+                }
+                buffer.extend_from_slice(pcm);
+            }
+            Self::Http(socket, started) => {
+                let io = |e: std::io::Error| e.to_string();
+                if !*started {
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.map_err(io)?;
+                    *started = true;
+                }
+                socket
+                    .write_all(format!("{:x}\r\n", pcm.len()).as_bytes())
+                    .await
+                    .map_err(io)?;
+                socket.write_all(pcm).await.map_err(io)?;
+                socket.write_all(b"\r\n").await.map_err(io)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn synthesize(job: Job, out: &mut Output<'_>) -> Result<(), String> {
     let mut socket = ws::connect(&job.ws_url).await?;
     let mut total = 0usize;
 
@@ -62,8 +99,7 @@ pub async fn synthesize(job: Job, out: mpsc::UnboundedSender<Vec<u8>>) -> Result
                     let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                     if stream_id == Some(sid) {
                         total += data.len() - 4;
-                        // Получатель закрыт: пользователь перебил или сказал «стоп»
-                        out.send(data[4..].to_vec()).map_err(|_| "cancelled")?;
+                        out.write(&data[4..]).await?;
                     }
                 }
                 Message::Close(_) => return Err("Connection closed by server".into()),
@@ -150,41 +186,18 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
             .map_err(io);
     };
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let task = tokio::spawn(synthesize(job, tx));
-
-    // Ошибка до первого звука: отдаём 502, ядро повторит запрос без потока
-    let Some(first) = rx.recv().await else {
-        socket
-            .write_all(
-                b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            )
-            .await
-            .map_err(io)?;
-        return task.await.map_err(|e| e.to_string())?;
-    };
-
-    let sent = async {
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
-            .await?;
-        let mut next = Some(first);
-        while let Some(chunk) = next {
-            socket.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await?;
-            socket.write_all(&chunk).await?;
-            socket.write_all(b"\r\n").await?;
-            next = rx.recv().await;
+    let mut output = Output::Http(&mut socket, false);
+    if let Err(error) = synthesize(job, &mut output).await {
+        if matches!(output, Output::Http(_, false)) {
+            socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .map_err(io)?;
         }
-        Ok::<(), std::io::Error>(())
+        return Err(error);
     }
-    .await;
-
-    if let Err(e) = sent {
-        task.abort();
-        return Err(e.to_string());
-    }
-    // При ошибке синтеза не шлём завершающий блок: ядро увидит обрыв
-    task.await.map_err(|e| e.to_string())??;
     socket.write_all(b"0\r\n\r\n").await.map_err(io)?;
     socket.shutdown().await.map_err(io)
 }

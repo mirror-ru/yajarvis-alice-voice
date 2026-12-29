@@ -2,8 +2,9 @@ mod common;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::*;
+use jarvis_plugin_sdk::Plugin;
 use serde_json::{Value, json};
-use station_voice_rs::tts::{self, Job};
+use station_voice_rs::{StationVoice, config::Settings};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -17,25 +18,12 @@ async fn handle_speak(
     params: Value,
     settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
 ) -> Result<Value, String> {
-    let text = params["text"].as_str().unwrap_or("").trim().to_owned();
-    if text.is_empty() {
-        return Err("Missing or empty 'text'".into());
-    }
     let config = settings.lock().await;
-    let job = Job {
-        text,
-        voice: config["voice"].as_str().unwrap_or("shitova.us").to_owned(),
-        speed: 1.0,
-        ws_url: config["ws_url"].as_str().unwrap_or("").to_owned(),
-    };
-    drop(config);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tts::synthesize(job, tx).await?;
-    let mut pcm = Vec::new();
-    while let Some(chunk) = rx.recv().await {
-        pcm.extend(chunk);
-    }
-    Ok(json!({"audio": STANDARD.encode(pcm), "rate": 24000}))
+    let plugin = StationVoice::new(
+        Settings::from_map(config.as_object().unwrap()),
+        station_voice_rs::tts::Server::start().await.unwrap(),
+    );
+    plugin.request("tts.speak", params).await
 }
 
 #[tokio::test]
@@ -209,4 +197,23 @@ async fn request_is_a_text_frame() {
 
     let _ = handle_speak(json!({"text": "Привет."}), &settings).await;
     assert!(matches!(server.await.unwrap(), Message::Text(_)));
+}
+
+#[tokio::test]
+async fn oversized_audio_fails_before_end_of_stream() {
+    let (settings, server) = mock_server(|mut ws| async move {
+        let req = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+        send_audio(&mut ws, 1, &vec![0; 3_000_002]).await;
+        finish(ws).await;
+    }).await;
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        handle_speak(json!({"text":"Привет"}), &settings),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(err.contains("слишком длинный"));
+    server.await.unwrap();
 }
