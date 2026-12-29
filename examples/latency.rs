@@ -1,6 +1,6 @@
+use alice_voice::{StationVoice, config::Settings, tts::Server};
 use jarvis_plugin_sdk::Plugin;
 use serde_json::json;
-use alice_voice::{StationVoice, config::Settings, tts::Server};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -14,12 +14,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Settings::from_map(&Default::default()),
         Server::start().await?,
     );
-    for _ in 0..5 {
+    let phrases = [
+        "Готово.",
+        "Сейчас в Москве три часа пятнадцать минут.",
+        "В пятницу будет облачно. Утром ожидается небольшой дождь, а к вечеру ветер стихнет.",
+    ];
+    let delays = [0, 1, 4, 7, 9, 1, 4, 7, 9, 1, 4, 7, 9];
+    for (index, delay) in delays.into_iter().enumerate() {
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         let start = Instant::now();
         let reply = plugin
             .request(
                 "tts.speak",
-                json!({"stream":true,"text":"Добрый день! Сейчас три часа пятнадцать минут."}),
+                json!({"stream":true,"text":phrases[index % phrases.len()]}),
             )
             .await?;
         let url = reply["stream"]["url"]
@@ -55,11 +62,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 first = Some(start.elapsed());
             }
         }
-        if !response.starts_with(b"HTTP/1.1 200") || !response.ends_with(b"0\r\n\r\n") {
+        if first.is_none()
+            || !response.starts_with(b"HTTP/1.1 200")
+            || !response.ends_with(b"0\r\n\r\n")
+        {
             return Err("Синтез не завершён".into());
         }
         println!(
-            "Первый PCM через HTTP: {:?}, полный ответ: {:?}, байт: {}",
+            "Пауза {delay} с, фраза {}, первый PCM: {:?}, полный ответ: {:?}, байт: {}",
+            index % phrases.len(),
             first,
             start.elapsed(),
             response.len()
