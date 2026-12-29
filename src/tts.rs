@@ -9,6 +9,8 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 
 const FIRST_AUDIO: Duration = Duration::from_secs(25);
+// После получения текста ограничиваем ожидание фонового рукопожатия.
+const PRECONNECT_WAIT: Duration = Duration::from_secs(1);
 // Оставляем время на новое подключение, если сохранённый сокет замолчал.
 const REUSED_SOCKET_WAIT: Duration = Duration::from_secs(5);
 const AUDIO_GAP: Duration = Duration::from_secs(12);
@@ -134,9 +136,9 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                 reused = true;
                 socket
             }
-            Socket::Connecting(pending) => match pending.await {
-                Ok(socket) => socket,
-                Err(_) => timeout_at(deadline, ws::connect(&job.ws_url))
+            Socket::Connecting(pending) => match timeout(PRECONNECT_WAIT, pending).await {
+                Ok(Ok(socket)) => socket,
+                _ => timeout_at(deadline, ws::connect(&job.ws_url))
                     .await
                     .map_err(|_| "Таймаут подключения к UniProxy")??,
             },

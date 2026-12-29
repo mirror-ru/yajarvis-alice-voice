@@ -501,6 +501,42 @@ async fn failed_preconnect_allows_normal_synthesis() {
 }
 
 #[tokio::test]
+async fn stalled_preconnect_is_abandoned_when_speech_is_ready() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&settings).await;
+    plugin
+        .request(
+            "event",
+            json!({"type":"dialog.thinking","engine":"classic","profile":"p1"}),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let (mut stalled, _) = listener.accept().await.unwrap();
+        let server = tokio::spawn(async move {
+            let (second, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(second).await.unwrap();
+            let req = recv_json(&mut ws).await;
+            reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+            // Первое соединение не завершило WebSocket-рукопожатие.
+            let mut request = Vec::new();
+            tokio::io::AsyncReadExt::read_to_end(&mut stalled, &mut request)
+                .await
+                .unwrap();
+        });
+        let result = plugin
+            .request("tts.speak", json!({"text":"Ответ"}))
+            .await
+            .unwrap();
+        assert_eq!(audio_of(&result), [1, 2]);
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn dialog_keeps_connection_through_playback_and_releases_it_on_end() {
     let (settings, server) = mock_server(|mut ws| async move {
         for id in 1..=2 {
