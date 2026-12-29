@@ -19,23 +19,23 @@
       "label": "Голос",
       "type": "select",
       "options": [
-        "shitova.us", "zahar", "ermil", "jane", "oksana",
-        "kolya", "kostya", "valtz", "omazh", "alyss", "nastya", "sasha", "good_oksana"
+        "shitova.us", "alyss", "valtz", "jane", "ermil", "zahar", "kolya",
+        "kostya", "nastya", "oksana", "good_oksana", "omazh", "sasha"
       ],
       "option_labels": {
         "shitova.us": "Алиса (shitova.us)",
-        "zahar": "Захар (zahar)",
-        "ermil": "Ермил (ermil)",
+        "alyss": "Алисс (alyss)",
+        "valtz": "Вальц (valtz)",
         "jane": "Джейн (jane)",
-        "oksana": "Оксана (oksana)",
+        "ermil": "Ермил (ermil)",
+        "zahar": "Захар (zahar)",
         "kolya": "Коля (kolya)",
         "kostya": "Костя (kostya)",
-        "valtz": "Вальц (valtz)",
-        "omazh": "Омаж (omazh)",
-        "alyss": "Алисс (alyss)",
         "nastya": "Настя (nastya)",
-        "sasha": "Саша (sasha)",
-        "good_oksana": "Оксана (мягкая) (good_oksana)"
+        "oksana": "Оксана (oksana)",
+        "good_oksana": "Оксана (мягкая) (good_oksana)",
+        "omazh": "Омаж (omazh)",
+        "sasha": "Саша (sasha)"
       },
       "default": "shitova.us",
       "hint": "Голос из профиля ассистента имеет приоритет."

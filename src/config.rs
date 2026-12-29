@@ -12,18 +12,18 @@ pub const MAX_TEXT_CHARS: usize = 8000;
 
 pub const VOICES: &[(&str, &str)] = &[
     ("shitova.us", "Алиса"),
-    ("zahar", "Захар"),
-    ("ermil", "Ермил"),
+    ("alyss", "Алисс"),
+    ("valtz", "Вальц"),
     ("jane", "Джейн"),
-    ("oksana", "Оксана"),
+    ("ermil", "Ермил"),
+    ("zahar", "Захар"),
     ("kolya", "Коля"),
     ("kostya", "Костя"),
-    ("valtz", "Вальц"),
-    ("omazh", "Омаж"),
-    ("alyss", "Алисс"),
     ("nastya", "Настя"),
-    ("sasha", "Саша"),
+    ("oksana", "Оксана"),
     ("good_oksana", "Оксана (мягкая)"),
+    ("omazh", "Омаж"),
+    ("sasha", "Саша"),
 ];
 
 #[derive(Clone)]
