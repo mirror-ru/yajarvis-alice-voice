@@ -24,11 +24,10 @@ pub async fn send(ws: &mut Ws, msg: Message) -> Result<(), String> {
     ws.send(msg).await.map_err(|e| format!("Send error: {e}"))
 }
 
-/// None означает, что поток закрыт
+/// Срок ожидания полезного кадра задаёт вызывающий код.
 pub async fn recv(ws: &mut Ws) -> Result<Option<Message>, String> {
-    timeout(WS_TIMEOUT, ws.next())
+    ws.next()
         .await
-        .map_err(|_| "Read timeout")?
         .transpose()
         .map_err(|e| format!("WebSocket error: {e}"))
 }

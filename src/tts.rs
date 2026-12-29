@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use tokio::time::{Instant, timeout};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
+
+const FIRST_AUDIO: Duration = Duration::from_secs(25);
+const AUDIO_GAP: Duration = Duration::from_secs(12);
 use tokio_tungstenite::tungstenite::Message;
 
 pub struct Job {
@@ -17,7 +20,12 @@ pub struct Job {
 
 pub async fn buffered(job: Job) -> Result<Vec<u8>, String> {
     let mut pcm = Vec::new();
-    synthesize(job, &mut Output::Buffer(&mut pcm)).await?;
+    timeout(
+        Duration::from_secs(55),
+        synthesize(job, &mut Output::Buffer(&mut pcm)),
+    )
+    .await
+    .map_err(|_| "Превышено время синтеза без потока")??;
     Ok(pcm)
 }
 
@@ -54,6 +62,7 @@ impl Output<'_, '_> {
 }
 
 async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
+    let mut deadline = Instant::now() + FIRST_AUDIO;
     let mut socket = ws::connect(&job.ws_url).await?;
 
     for part in split_text(&job.text, CHUNK_CHARS) {
@@ -65,11 +74,16 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                 "payload": {"text": part, "voice": job.voice, "lang": LANG, "format": TTS_FORMAT, "speed": job.speed}
             }
         });
-        ws::send_json(&mut socket, request).await?;
+        timeout_at(deadline, ws::send_json(&mut socket, request))
+            .await
+            .map_err(|_| "Таймаут отправки текста в UniProxy")??;
         let mut stream_id: Option<u32> = None;
 
         loop {
-            match ws::recv(&mut socket).await?.ok_or("Connection closed")? {
+            let frame = timeout_at(deadline, ws::recv(&mut socket))
+                .await
+                .map_err(|_| "UniProxy не передал звук или конец потока вовремя")??;
+            match frame.ok_or("Connection closed")? {
                 Message::Text(t) => {
                     let Ok(v) = serde_json::from_str::<Value>(&t) else {
                         continue;
@@ -112,7 +126,10 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                     let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                     if stream_id == Some(sid) {
                         total += data.len() - 4;
-                        out.write(&data[4..]).await?;
+                        timeout(AUDIO_GAP, out.write(&data[4..]))
+                            .await
+                            .map_err(|_| "Ядро не забирает звук")??;
+                        deadline = Instant::now() + AUDIO_GAP;
                     }
                 }
                 Message::Close(_) => return Err("Connection closed by server".into()),
@@ -178,8 +195,9 @@ async fn serve(mut socket: TcpStream, jobs: Jobs) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
+    let deadline = Instant::now() + Duration::from_secs(5);
     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-        let n = timeout(WS_TIMEOUT, socket.read(&mut buf))
+        let n = timeout_at(deadline, socket.read(&mut buf))
             .await
             .map_err(|_| "request timeout")?
             .map_err(io)?;
