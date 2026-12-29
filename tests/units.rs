@@ -14,7 +14,7 @@ fn sentences_are_grouped_up_to_limit() {
 
 #[test]
 fn falls_back_to_space_then_hard_cut() {
-    assert_eq!(split_text("один два три", 8), ["один", "два три"]);
+    assert_eq!(split_text("один два три", 7), ["один", "два три"]);
     assert_eq!(split_text("абвгдежз", 3), ["абв", "где", "жз"]);
 }
 
@@ -37,4 +37,24 @@ fn edge_inputs() {
     assert!(split_text("", 10).is_empty());
     assert!(split_text("  \n ", 10).is_empty());
     assert_eq!(split_text("...", 10), ["..."]);
+}
+
+#[test]
+fn keeps_numbers_addresses_and_abbreviations_together() {
+    for text in [
+        "Цена 3.14 рубля",
+        "Сайт ya.ru открыт",
+        "Адрес ул. Ленина",
+        "Автор А. Пушкин",
+    ] {
+        let limit = text.split_once('.').unwrap().0.chars().count() + 2;
+        let parts = split_text(text, limit);
+        assert_eq!(parts[0], text.split_whitespace().next().unwrap());
+    }
+}
+
+#[test]
+fn keeps_closing_quote_and_uses_exact_word_boundary() {
+    assert_eq!(split_text("«Да!» Потом ещё", 10), ["«Да!»", "Потом ещё"]);
+    assert_eq!(split_text("один два три", 8), ["один два", "три"]);
 }
