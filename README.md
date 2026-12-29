@@ -61,14 +61,10 @@ cargo install cargo-zigbuild --version 0.25.1 --locked
 Сборка и упаковка `jarvis-plugin-arm64.zip` в корне проекта.
 
 ```powershell
-cargo zigbuild --locked --release --target aarch64-unknown-linux-musl
-if ($LASTEXITCODE -ne 0) { throw 'Ошибка сборки' }
-
-$binary = 'target\aarch64-unknown-linux-musl\release\alice-voice'
-Compress-Archive -LiteralPath $binary, 'plugin.json' -DestinationPath 'jarvis-plugin-arm64.zip' -Force
+.\build.ps1
 ```
 
-После загрузки зависимостей добавьте `--offline` к `cargo test` или `cargo zigbuild` для работы без сети.
+Без сети после загрузки зависимостей используйте `cargo test --locked --offline` или `.\build.ps1 -Offline`.
 
 ## Благодарности и первоисточники
 
