@@ -55,9 +55,9 @@ impl Output<'_, '_> {
 
 async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
     let mut socket = ws::connect(&job.ws_url).await?;
-    let mut total = 0usize;
 
     for part in split_text(&job.text, CHUNK_CHARS) {
+        let mut total = 0usize;
         let msg_id = ws::message_id();
         let request = json!({
             "event": {
@@ -75,17 +75,30 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                         continue;
                     };
                     if let Some(sc) = v.get("streamcontrol") {
-                        let sid = sc["streamId"].as_u64().unwrap_or(0) as u32;
-                        if sc["action"].as_u64() == Some(0) && stream_id == Some(sid) {
+                        let sid = sc["streamId"]
+                            .as_u64()
+                            .and_then(|id| u32::try_from(id).ok());
+                        if sc["action"].as_u64() == Some(0) && sid.is_some() && stream_id == sid {
                             break;
                         }
                     } else if let Some(d) = v.get("directive") {
                         let header = &d["header"];
                         match header["name"].as_str() {
                             Some("Speak") if header["refMessageId"].as_str() == Some(&msg_id) => {
-                                stream_id = Some(header["streamId"].as_u64().unwrap_or(0) as u32);
+                                stream_id = Some(
+                                    header["streamId"]
+                                        .as_u64()
+                                        .and_then(|id| u32::try_from(id).ok())
+                                        .ok_or("Некорректный streamId в Speak")?,
+                                );
                             }
                             Some("EventException" | "Error") => {
+                                if header["refMessageId"]
+                                    .as_str()
+                                    .is_some_and(|id| id != msg_id)
+                                {
+                                    continue;
+                                }
                                 let error = d["payload"]["error"]["message"]
                                     .as_str()
                                     .unwrap_or("unknown error");
@@ -106,10 +119,12 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>) -> Result<(), String> {
                 _ => {}
             }
         }
-    }
-
-    if total == 0 {
-        return Err("Синтез Яндекса вернул пустой звук".into());
+        if total == 0 {
+            return Err("Синтез Яндекса вернул пустой звук".into());
+        }
+        if total % 2 != 0 {
+            return Err("Неполный сэмпл PCM16".into());
+        }
     }
     Ok(())
 }

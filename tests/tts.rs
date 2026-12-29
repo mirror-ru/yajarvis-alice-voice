@@ -284,3 +284,34 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
     assert!(received.ends_with(b"0\r\n\r\n"));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn empty_second_part_is_an_error() {
+    let (settings, server) = mock_server(|mut ws| async move {
+        let first = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &first, 1, &[1, 2]).await;
+        let second = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &second, 2, &[]).await;
+        finish(ws).await;
+    })
+    .await;
+    let err = handle_speak(json!({"text":"а".repeat(701)}), &settings)
+        .await
+        .unwrap_err();
+    assert!(err.contains("пустой звук"));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_stream_id_cannot_claim_stream_zero() {
+    let (settings, server) = mock_server(|mut ws| async move {
+        let req = recv_json(&mut ws).await;
+        send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"]}}})).await;
+        finish(ws).await;
+    }).await;
+    let err = handle_speak(json!({"text":"Привет"}), &settings)
+        .await
+        .unwrap_err();
+    assert!(err.contains("streamId"));
+    server.await.unwrap();
+}
