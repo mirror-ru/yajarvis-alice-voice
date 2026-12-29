@@ -27,6 +27,7 @@ cargo build --release --target aarch64-unknown-linux-musl
 
 ## Благодарности и первоисточники
 
+- [station-voice-rs](https://github.com/matveybardack/station-voice-rs) — исходный Rust-проект.
 - [yajarvis-station-voice (Go)](https://github.com/rsgrinko/yajarvis-station-voice) — исследование подхода.
 - [Исследование API Станции (PR #139)](https://github.com/newfpv/YaJarvis/pull/139) — анализ протокола WebSocket `uniproxy` и форматов бинарных кадров.
 - [YaJarvis](https://github.com/newfpv/YaJarvis) — проект и Plugin SDK.
