@@ -123,7 +123,8 @@ impl Plugin for StationVoice {
         Box::pin(async move {
             let result = match method.as_str() {
                 "event" => {
-                    self.server.dialog_event(&params);
+                    self.server
+                        .dialog_event(&params, self.settings().ws_url, self.host.clone());
                     Ok(Value::Null)
                 }
                 "tts.speak" => self.speak(params).await,

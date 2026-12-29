@@ -67,9 +67,14 @@ const DIALOG_TTL: Duration = Duration::from_secs(75);
 
 struct Connection {
     url: String,
-    socket: ws::Ws,
+    socket: Socket,
     expires: Instant,
     timer: tokio::task::AbortHandle,
+}
+
+enum Socket {
+    Ready(ws::Ws),
+    Connecting(tokio::sync::oneshot::Receiver<ws::Ws>),
 }
 
 #[derive(Default)]
@@ -121,7 +126,15 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         (session.generation, session.take_connection())
     };
     let mut socket = match cached {
-        Some(c) if c.expires > Instant::now() && c.url == job.ws_url => c.socket,
+        Some(c) if c.expires > Instant::now() && c.url == job.ws_url => match c.socket {
+            Socket::Ready(socket) => socket,
+            Socket::Connecting(pending) => match pending.await {
+                Ok(socket) => socket,
+                Err(_) => timeout_at(deadline, ws::connect(&job.ws_url))
+                    .await
+                    .map_err(|_| "Таймаут подключения к UniProxy")??,
+            },
+        },
         _ => ws::connect(&job.ws_url).await?,
     };
 
@@ -236,33 +249,43 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         } else {
             IDLE_TTL
         };
-        let expires = Instant::now() + ttl;
-        session.take_connection();
-        let cached = Arc::downgrade(idle);
-        let timer = tokio::spawn(async move {
-            let mut deadline = expires;
-            loop {
-                tokio::time::sleep_until(deadline).await;
-                let Some(idle) = cached.upgrade() else { break };
-                let mut session = idle.lock().unwrap();
-                let Some(connection) = &session.connection else {
-                    break;
-                };
-                if connection.expires <= Instant::now() {
-                    session.connection = None;
-                    break;
-                }
-                deadline = connection.expires;
-            }
-        });
-        session.connection = Some(Connection {
-            url: job.ws_url,
-            socket,
-            expires,
-            timer: timer.abort_handle(),
-        });
+        store_connection(idle, &mut session, job.ws_url, Socket::Ready(socket), ttl);
     }
     Ok(())
+}
+
+fn store_connection(
+    idle: &Idle,
+    session: &mut Session,
+    url: String,
+    socket: Socket,
+    ttl: Duration,
+) {
+    let expires = Instant::now() + ttl;
+    session.take_connection();
+    let cached = Arc::downgrade(idle);
+    let timer = tokio::spawn(async move {
+        let mut deadline = expires;
+        loop {
+            tokio::time::sleep_until(deadline).await;
+            let Some(idle) = cached.upgrade() else { break };
+            let mut session = idle.lock().unwrap();
+            let Some(connection) = &session.connection else {
+                break;
+            };
+            if connection.expires <= Instant::now() {
+                session.connection = None;
+                break;
+            }
+            deadline = connection.expires;
+        }
+    });
+    session.connection = Some(Connection {
+        url,
+        socket,
+        expires,
+        timer: timer.abort_handle(),
+    });
 }
 
 const JOB_TTL: Duration = Duration::from_secs(60);
@@ -333,9 +356,46 @@ impl Server {
         })
     }
 
-    pub fn dialog_event(&self, params: &Value) {
+    pub fn dialog_event(
+        &self,
+        params: &Value,
+        url: String,
+        host: Option<jarvis_plugin_sdk::process::HostLink>,
+    ) {
         if let (Some(kind), Some(profile)) = (params["type"].as_str(), params["profile"].as_str()) {
-            self.idle.lock().unwrap().event(kind, profile);
+            let mut session = self.idle.lock().unwrap();
+            session.event(kind, profile);
+            if kind != "dialog.thinking"
+                || params["engine"] != "classic"
+                || session.connection.is_some()
+                || *self.shutdown.borrow()
+            {
+                return;
+            }
+            let (mut sender, receiver) = tokio::sync::oneshot::channel();
+            store_connection(
+                &self.idle,
+                &mut session,
+                url.clone(),
+                Socket::Connecting(receiver),
+                IDLE_TTL,
+            );
+            tokio::spawn(async move {
+                let connect = async {
+                    if let Some(host) = host {
+                        crate::check_route(&host.network().await?)?;
+                    }
+                    ws::connect(&url).await
+                };
+                tokio::select! {
+                    _ = sender.closed() => {}
+                    result = connect => {
+                        if let Ok(socket) = result {
+                            let _ = sender.send(socket);
+                        }
+                    }
+                }
+            });
         }
     }
 

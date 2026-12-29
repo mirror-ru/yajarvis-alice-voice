@@ -407,6 +407,65 @@ async fn http_delivers_first_chunk_before_synthesis_finishes() {
 }
 
 #[tokio::test]
+async fn thinking_opens_one_connection_without_sending_text_and_end_closes_it() {
+    let (ready, waiting) = tokio::sync::oneshot::channel();
+    let (settings, server) = mock_server(|mut ws| async move {
+        ready.send(()).unwrap();
+        while let Some(Ok(frame)) = futures_util::StreamExt::next(&mut ws).await {
+            assert!(!frame.is_text() && !frame.is_binary());
+        }
+    })
+    .await;
+    let plugin = test_plugin(&settings).await;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let thinking =
+            json!({"type":"dialog.thinking","engine":"classic","profile":"p1","text":"Вопрос"});
+        plugin.request("event", thinking.clone()).await.unwrap();
+        waiting.await.unwrap();
+        plugin.request("event", thinking).await.unwrap();
+        plugin
+            .request("event", json!({"type":"dialog.ended","profile":"p1"}))
+            .await
+            .unwrap();
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failed_preconnect_allows_normal_synthesis() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let settings = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&settings).await;
+    let server = tokio::spawn(async move {
+        let (first, _) = listener.accept().await.unwrap();
+        drop(first);
+        let (second, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(second).await.unwrap();
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        plugin
+            .request(
+                "event",
+                json!({"type":"dialog.thinking","engine":"classic","profile":"p1"}),
+            )
+            .await
+            .unwrap();
+        let result = plugin
+            .request("tts.speak", json!({"text":"Ответ"}))
+            .await
+            .unwrap();
+        assert_eq!(audio_of(&result), [1, 2]);
+        server.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn dialog_keeps_connection_through_playback_and_releases_it_on_end() {
     let (settings, server) = mock_server(|mut ws| async move {
         for id in 1..=2 {
