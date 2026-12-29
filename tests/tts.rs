@@ -231,6 +231,41 @@ async fn reconnects_once_before_first_audio() {
 }
 
 #[tokio::test]
+async fn retries_only_unstarted_part_when_reused_socket_stalls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let first = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &first, 1, &[1, 2]).await;
+        let second = recv_json(&mut ws).await;
+        assert_eq!(second["event"]["payload"]["text"], "Конец");
+        finish(ws).await;
+
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let retry = recv_json(&mut ws).await;
+        assert_eq!(retry["event"]["payload"], second["event"]["payload"]);
+        assert_ne!(
+            retry["event"]["header"]["messageId"],
+            second["event"]["header"]["messageId"]
+        );
+        reply_tts(&mut ws, &retry, 1, &[3, 4]).await;
+    });
+    let text = format!("{} Конец", "а".repeat(700));
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handle_speak(json!({"text": text}), &config),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(audio_of(&response), [1, 2, 3, 4]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn close_after_audio_is_not_retried() {
     let (settings, _server) = mock_server(|mut ws| async move {
         let req = recv_json(&mut ws).await;

@@ -9,6 +9,8 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 
 const FIRST_AUDIO: Duration = Duration::from_secs(25);
+// Оставляем время на новое подключение, если сохранённый сокет замолчал.
+const REUSED_SOCKET_WAIT: Duration = Duration::from_secs(5);
 const AUDIO_GAP: Duration = Duration::from_secs(12);
 
 pub struct Job {
@@ -125,9 +127,13 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         let mut session = idle.lock().unwrap();
         (session.generation, session.take_connection())
     };
+    let mut reused = false;
     let mut socket = match cached {
         Some(c) if c.expires > Instant::now() && c.url == job.ws_url => match c.socket {
-            Socket::Ready(socket) => socket,
+            Socket::Ready(socket) => {
+                reused = true;
+                socket
+            }
             Socket::Connecting(pending) => match pending.await {
                 Ok(socket) => socket,
                 Err(_) => timeout_at(deadline, ws::connect(&job.ws_url))
@@ -139,103 +145,117 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
     };
 
     let parts = split_text(&job.text, CHUNK_CHARS);
-    let mut parts = parts.iter();
-    let mut next = parts.next();
-    'segment: while let Some(part) = next {
-        let mut total = 0usize;
-        let msg_id = ws::message_id();
-        let request = json!({
-            "event": {
-                "header": {"namespace": "TTS", "name": "Generate", "messageId": msg_id},
-                "payload": {"text": part, "voice": job.voice, "lang": LANG, "format": TTS_FORMAT, "speed": job.speed}
-            }
-        });
-        let sent = timeout_at(deadline, ws::send_json(&mut socket, request))
-            .await
-            .map_err(|_| "Таймаут отправки текста в UniProxy")?;
-        if sent.is_err() && retry_available {
-            retry_available = false;
-            socket = timeout_at(deadline, ws::connect(&job.ws_url))
+    for part in &parts {
+        let mut attempt_deadline = if reused && retry_available {
+            deadline.min(Instant::now() + REUSED_SOCKET_WAIT)
+        } else {
+            deadline
+        };
+        'attempt: loop {
+            let mut total = 0usize;
+            let msg_id = ws::message_id();
+            let request = json!({
+                "event": {
+                    "header": {"namespace": "TTS", "name": "Generate", "messageId": msg_id},
+                    "payload": {"text": part, "voice": job.voice, "lang": LANG, "format": TTS_FORMAT, "speed": job.speed}
+                }
+            });
+            let mut send_error = timeout_at(attempt_deadline, ws::send_json(&mut socket, request))
                 .await
-                .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
-            continue 'segment;
-        }
-        sent?;
-        let mut stream_id: Option<u32> = None;
+                .map_err(|_| "Таймаут отправки текста в UniProxy".to_string())
+                .and_then(|result| result)
+                .err();
+            let mut stream_id: Option<u32> = None;
 
-        loop {
-            let frame = timeout_at(deadline, ws::recv(&mut socket))
-                .await
-                .map_err(|_| "UniProxy не передал звук или конец потока вовремя")?;
-            if retry_available && matches!(frame, Ok(None | Some(Message::Close(_))) | Err(_)) {
-                retry_available = false;
-                socket = timeout_at(deadline, ws::connect(&job.ws_url))
-                    .await
-                    .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
-                continue 'segment;
-            }
-            let frame = frame?;
-            match frame.ok_or("Connection closed")? {
-                Message::Text(t) => {
-                    let Ok(v) = serde_json::from_str::<Value>(&t) else {
-                        continue;
-                    };
-                    if let Some(sc) = v.get("streamcontrol") {
-                        let sid = sc["streamId"]
-                            .as_u64()
-                            .and_then(|id| u32::try_from(id).ok());
-                        if sc["action"].as_u64() == Some(0) && sid.is_some() && stream_id == sid {
-                            break;
-                        }
-                    } else if let Some(d) = v.get("directive") {
-                        let header = &d["header"];
-                        match header["name"].as_str() {
-                            Some("Speak") if header["refMessageId"].as_str() == Some(&msg_id) => {
-                                stream_id = Some(
-                                    header["streamId"]
-                                        .as_u64()
-                                        .and_then(|id| u32::try_from(id).ok())
-                                        .ok_or("Некорректный streamId в Speak")?,
-                                );
+            loop {
+                let frame = match send_error.take() {
+                    Some(error) => Err(error),
+                    None => timeout_at(attempt_deadline, ws::recv(&mut socket))
+                        .await
+                        .map_err(|_| {
+                            "UniProxy не передал звук или конец потока вовремя".to_string()
+                        })
+                        .and_then(|result| result),
+                };
+                if total == 0
+                    && retry_available
+                    && matches!(frame, Ok(None | Some(Message::Close(_))) | Err(_))
+                {
+                    retry_available = false;
+                    attempt_deadline = deadline;
+                    drop(socket);
+                    socket = timeout_at(deadline, ws::connect(&job.ws_url))
+                        .await
+                        .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
+                    continue 'attempt;
+                }
+                let frame = frame?;
+                match frame.ok_or("Connection closed")? {
+                    Message::Text(t) => {
+                        let Ok(v) = serde_json::from_str::<Value>(&t) else {
+                            continue;
+                        };
+                        if let Some(sc) = v.get("streamcontrol") {
+                            let sid = sc["streamId"]
+                                .as_u64()
+                                .and_then(|id| u32::try_from(id).ok());
+                            if sc["action"].as_u64() == Some(0) && sid.is_some() && stream_id == sid
+                            {
+                                break;
                             }
-                            Some("EventException" | "Error") => {
-                                if header["refMessageId"]
-                                    .as_str()
-                                    .is_some_and(|id| id != msg_id)
+                        } else if let Some(d) = v.get("directive") {
+                            let header = &d["header"];
+                            match header["name"].as_str() {
+                                Some("Speak")
+                                    if header["refMessageId"].as_str() == Some(&msg_id) =>
                                 {
-                                    continue;
+                                    stream_id = Some(
+                                        header["streamId"]
+                                            .as_u64()
+                                            .and_then(|id| u32::try_from(id).ok())
+                                            .ok_or("Некорректный streamId в Speak")?,
+                                    );
                                 }
-                                let error = d["payload"]["error"]["message"]
-                                    .as_str()
-                                    .unwrap_or("unknown error");
-                                return Err(format!("TTS server error: {error}"));
+                                Some("EventException" | "Error") => {
+                                    if header["refMessageId"]
+                                        .as_str()
+                                        .is_some_and(|id| id != msg_id)
+                                    {
+                                        continue;
+                                    }
+                                    let error = d["payload"]["error"]["message"]
+                                        .as_str()
+                                        .unwrap_or("unknown error");
+                                    return Err(format!("TTS server error: {error}"));
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
-                }
-                Message::Binary(data) if data.len() > 4 => {
-                    let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-                    if stream_id == Some(sid) {
-                        retry_available = false;
-                        total += data.len() - 4;
-                        timeout(AUDIO_GAP, out.write(&data[4..]))
-                            .await
-                            .map_err(|_| "Ядро не забирает звук")??;
-                        deadline = Instant::now() + AUDIO_GAP;
+                    Message::Binary(data) if data.len() > 4 => {
+                        let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
+                        if stream_id == Some(sid) {
+                            total += data.len() - 4;
+                            timeout(AUDIO_GAP, out.write(&data[4..]))
+                                .await
+                                .map_err(|_| "Ядро не забирает звук")??;
+                            deadline = Instant::now() + AUDIO_GAP;
+                            attempt_deadline = deadline;
+                        }
                     }
+                    Message::Close(_) => return Err("Connection closed by server".into()),
+                    _ => {}
                 }
-                Message::Close(_) => return Err("Connection closed by server".into()),
-                _ => {}
             }
+            if total == 0 {
+                return Err("Синтез Яндекса вернул пустой звук".into());
+            }
+            if total % 2 != 0 {
+                return Err("Неполный сэмпл PCM16".into());
+            }
+            reused = true;
+            break;
         }
-        if total == 0 {
-            return Err("Синтез Яндекса вернул пустой звук".into());
-        }
-        if total % 2 != 0 {
-            return Err("Неполный сэмпл PCM16".into());
-        }
-        next = parts.next();
     }
     // Возвращаем соединение только после полного ответа, включая конец последней части.
     {
