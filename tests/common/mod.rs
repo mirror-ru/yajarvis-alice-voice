@@ -73,25 +73,3 @@ pub async fn reply_tts(ws: &mut Server, request: &Value, stream_id: u32, audio: 
     send_audio(ws, stream_id, audio).await;
     send_json(ws, json!({"streamcontrol": {"streamId": stream_id, "action": 0}})).await;
 }
-
-/// Собирает PCM WAV в памяти.
-pub fn wav(channels: u16, rate: u32, bits: u16, samples: &[i16]) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let block = channels * bits / 8;
-
-    let mut out = Vec::new();
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
-    out.extend_from_slice(&block.to_le_bytes());
-    out.extend_from_slice(&bits.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_len.to_le_bytes());
-    out.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
-    out
-}

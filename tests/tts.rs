@@ -3,7 +3,7 @@ mod common;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use common::*;
 use serde_json::{Value, json};
-use station_voice_rs::handlers::handle_speak;
+use station_voice_rs::tts::{self, Job};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -11,6 +11,35 @@ fn audio_of(response: &Value) -> Vec<u8> {
     STANDARD
         .decode(response["audio"].as_str().unwrap())
         .unwrap()
+}
+
+async fn handle_speak(
+    params: Value,
+    settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
+) -> Result<Value, String> {
+    let text = params["text"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if text.is_empty() {
+        return Err("Missing or empty 'text'".into());
+    }
+    let config = settings.lock().await;
+    let job = Job {
+        text,
+        voice: config["voice"].as_str().unwrap_or("shitova.us").to_owned(),
+        speed: 1.0,
+        ws_url: config["ws_url"].as_str().unwrap_or("").to_owned(),
+    };
+    drop(config);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tts::synthesize(job, tx).await?;
+    let mut pcm = Vec::new();
+    while let Some(chunk) = rx.recv().await {
+        pcm.extend(chunk);
+    }
+    Ok(json!({"audio": STANDARD.encode(pcm), "rate": 24000}))
 }
 
 #[tokio::test]
@@ -126,9 +155,8 @@ async fn empty_audio_is_reported_in_response() {
 
     let response = handle_speak(json!({"text": "Привет."}), &settings)
         .await
-        .unwrap();
-    assert!(response.get("audio").is_none());
-    assert!(response["error"].is_string());
+        .unwrap_err();
+    assert_eq!(response, "Синтез Яндекса вернул пустой звук");
 }
 
 #[tokio::test]
