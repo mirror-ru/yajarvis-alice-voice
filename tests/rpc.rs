@@ -29,6 +29,8 @@ async fn plugin_process_checks_route_for_each_utterance() {
         .await
         .unwrap();
     assert_eq!(init["api"], 2);
+    let command = peer.call("command", json!("включи свет"), limit).await.unwrap();
+    assert!(command.is_null());
     let voices = peer.call("tts.voices", json!(null), limit).await.unwrap();
     let manifest: serde_json::Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
     let labels = manifest["settings"][0]["option_labels"]
