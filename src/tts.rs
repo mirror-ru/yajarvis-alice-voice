@@ -304,10 +304,20 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                     Message::Binary(data) if data.len() > 4 => {
                         let sid = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
                         if stream_id == Some(sid) {
+                            let write_started = Instant::now();
+                            let result = timeout(AUDIO_GAP, out.write(&data[4..])).await;
+                            let elapsed = write_started.elapsed();
+                            if result.is_err() || elapsed >= Duration::from_secs(1) {
+                                eprintln!(
+                                    "[alice-voice] Запись PCM: часть {}/{}, передано {} байт до блока, ожидание {} мс",
+                                    index + 1,
+                                    parts.len(),
+                                    total,
+                                    elapsed.as_millis()
+                                );
+                            }
+                            result.map_err(|_| "Ядро не забирает звук")??;
                             total += data.len() - 4;
-                            timeout(AUDIO_GAP, out.write(&data[4..]))
-                                .await
-                                .map_err(|_| "Ядро не забирает звук")??;
                             deadline = Instant::now() + AUDIO_GAP;
                             attempt_deadline = deadline;
                         }
