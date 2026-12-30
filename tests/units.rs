@@ -75,6 +75,43 @@ fn keeps_numbers_addresses_and_abbreviations_together() {
 }
 
 #[test]
+fn keeps_amounts_dates_and_addresses_at_every_boundary() {
+    let filler = "Вечером будет тепло и ясно ".repeat(30);
+    for phrase in [
+        "1 250 рублей",
+        "2 345 678 руб.",
+        "3,14 доллара",
+        "15 марта 2026 года",
+        "9 мая 2025 г.",
+        "ул. Ленина, д. 5",
+        "ул. Мира, д. 10, кв. 8",
+    ] {
+        for offset in 1..phrase.chars().count() {
+            let prefix: String = filler.chars().take(699 - offset).collect();
+            let text = format!("{} {phrase} Следующая фраза.", prefix.trim_end());
+            let parts = split_text(&text, 700);
+            assert!(
+                parts.iter().any(|part| part.contains(phrase)),
+                "{phrase} at {offset}"
+            );
+            assert!(parts.iter().all(|part| part.chars().count() <= 700));
+            assert_eq!(parts.join(" "), text);
+        }
+    }
+}
+
+#[test]
+fn long_groups_still_respect_limit_and_line_breaks() {
+    let parts = split_text("1 250 000 рублей", 6);
+    assert_eq!(parts.join(" "), "1 250 000 рублей");
+    assert!(parts.iter().all(|part| part.chars().count() <= 6));
+    assert_eq!(
+        split_text("Цена 1\n250 рублей", 10),
+        ["Цена 1", "250 рублей"]
+    );
+}
+
+#[test]
 fn keeps_closing_quote_and_uses_exact_word_boundary() {
     assert_eq!(split_text("«Да!» Потом ещё", 10), ["«Да!»", "Потом ещё"]);
     assert_eq!(split_text("один два три", 8), ["один два", "три"]);

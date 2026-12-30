@@ -45,6 +45,77 @@ fn abbreviation(before: &str) -> bool {
         )
 }
 
+fn keep_together(prefix: &str, next: &str) -> bool {
+    let mut previous = prefix.split_whitespace().rev();
+    let Some(left) = previous.next() else {
+        return false;
+    };
+    let Some(right) = next.split_whitespace().next() else {
+        return false;
+    };
+    let left = left.trim_start_matches(['«', '(', '"']);
+    let right = right.trim_end_matches([',', '.', '!', '?', '»', ')', '"']);
+    let number = |word: &str| {
+        word.starts_with(|c: char| c.is_ascii_digit())
+            && word
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.'))
+    };
+    let month = |word: &str| {
+        matches!(
+            word,
+            "января"
+                | "февраля"
+                | "марта"
+                | "апреля"
+                | "мая"
+                | "июня"
+                | "июля"
+                | "августа"
+                | "сентября"
+                | "октября"
+                | "ноября"
+                | "декабря"
+        )
+    };
+    if number(left) && !left.ends_with(['.', ',']) {
+        return number(right)
+            || month(right)
+            || matches!(
+                right,
+                "рубль"
+                    | "рубля"
+                    | "рублей"
+                    | "руб"
+                    | "₽"
+                    | "копейка"
+                    | "копейки"
+                    | "копеек"
+                    | "доллар"
+                    | "доллара"
+                    | "долларов"
+                    | "евро"
+                    | "год"
+                    | "года"
+                    | "году"
+                    | "г"
+                    | "тысяча"
+                    | "тысячи"
+                    | "тысяч"
+                    | "миллион"
+                    | "миллиона"
+                    | "миллионов"
+            );
+    }
+    if month(left) && number(right) && previous.next().is_some_and(number) {
+        return true;
+    }
+    matches!(
+        right,
+        "д" | "дом" | "кв" | "квартира" | "корп" | "корпус" | "стр"
+    ) && (left.ends_with(',') || number(left))
+}
+
 pub fn split_text(text: &str, max: usize) -> Vec<String> {
     assert!(max > 0, "max must be positive");
     let mut out = Vec::new();
@@ -65,7 +136,14 @@ pub fn split_text(text: &str, max: usize) -> Vec<String> {
             }
             let prefix = &rest[..i];
             space = Some(i);
-            if c == '\n' || sentence_end(prefix, &rest[i..]) {
+            if c == '\n' {
+                sentence = Some(i);
+                continue;
+            }
+            if keep_together(prefix, &rest[i..]) {
+                continue;
+            }
+            if sentence_end(prefix, &rest[i..]) {
                 sentence = Some(i);
             }
             if !prefix.strip_suffix('.').is_some_and(abbreviation) {
