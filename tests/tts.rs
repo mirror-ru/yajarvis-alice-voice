@@ -203,6 +203,40 @@ async fn empty_audio_is_reported_in_response() {
 }
 
 #[tokio::test]
+async fn retries_interrupted_handshake_once_with_shared_retry_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    for success in [true, false] {
+        let server = async {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut handshake = [0; 128];
+            tokio::io::AsyncReadExt::read(&mut first, &mut handshake)
+                .await
+                .unwrap();
+            drop(first);
+            let (second, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(second).await.unwrap();
+            let request = recv_json(&mut ws).await;
+            if success {
+                reply_tts(&mut ws, &request, 1, &[1, 2]).await;
+            } else {
+                ws.close(None).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(handle_speak(json!({"text":"Ответ"}), &config), server)
+        })
+        .await
+        .unwrap();
+        if success {
+            assert_eq!(audio_of(&result.unwrap()), [1, 2]);
+        } else {
+            assert_eq!(result.unwrap_err(), "Connection closed by server");
+        }
+    }
+}
+
+#[tokio::test]
 async fn reconnects_once_before_first_audio() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));

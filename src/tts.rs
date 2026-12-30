@@ -10,6 +10,7 @@ use tokio::time::{Duration, Instant, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 
 const FIRST_AUDIO: Duration = Duration::from_secs(25);
+const FIRST_CONNECT: Duration = Duration::from_secs(8);
 // После получения текста ограничиваем ожидание фонового рукопожатия.
 const PRECONNECT_WAIT: Duration = Duration::from_secs(1);
 // Оставляем время на новое подключение, если сохранённый сокет замолчал.
@@ -152,6 +153,31 @@ impl Session {
     }
 }
 
+async fn initial_connection(
+    url: &str,
+    deadline: Instant,
+    retry: &mut bool,
+) -> Result<ws::Ws, String> {
+    let start = Instant::now();
+    let first = timeout_at(deadline.min(start + FIRST_CONNECT), ws::handshake(url)).await;
+    let reason = match first {
+        Ok(Ok(socket)) => return Ok(socket),
+        Ok(Err(error)) if !ws::transient(&error) => {
+            return Err(format!("WebSocket error: {error}"));
+        }
+        Ok(Err(_)) => "сетевая ошибка",
+        Err(_) => "таймаут",
+    };
+    *retry = false;
+    eprintln!(
+        "[alice-voice] UniProxy: повтор подключения ({reason}, {} мс)",
+        start.elapsed().as_millis()
+    );
+    timeout_at(deadline, ws::connect(url))
+        .await
+        .map_err(|_| "Таймаут повторного подключения к UniProxy")?
+}
+
 async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(), String> {
     let mut deadline = Instant::now() + FIRST_AUDIO;
     let mut retry_available = true;
@@ -172,13 +198,12 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
     let mut reused = prepared.is_some();
     let mut socket = match prepared {
         Some(socket) => socket,
-        None => timeout_at(deadline, ws::connect(&job.ws_url))
-            .await
-            .map_err(|_| "Таймаут подключения к UniProxy")??,
+        None => initial_connection(&job.ws_url, deadline, &mut retry_available).await?,
     };
 
     let parts = split_text(&job.text, CHUNK_CHARS);
-    for part in &parts {
+    for (index, part) in parts.iter().enumerate() {
+        let started = Instant::now();
         let mut attempt_deadline = if reused && retry_available {
             deadline.min(Instant::now() + REUSED_SOCKET_WAIT)
         } else {
@@ -215,6 +240,17 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                     && matches!(frame, Ok(None | Some(Message::Close(_))) | Err(_))
                 {
                     retry_available = false;
+                    let reason = match &frame {
+                        Err(_) if Instant::now() >= attempt_deadline => "таймаут",
+                        Err(_) => "ошибка передачи",
+                        _ => "соединение закрыто",
+                    };
+                    eprintln!(
+                        "[alice-voice] UniProxy: повтор части {}/{} до начала звука ({reason}, {} мс)",
+                        index + 1,
+                        parts.len(),
+                        started.elapsed().as_millis()
+                    );
                     attempt_deadline = deadline;
                     drop(socket);
                     socket = timeout_at(deadline, ws::connect(&job.ws_url))

@@ -4,16 +4,35 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::{net::TcpStream, time::timeout};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message, error::ProtocolError},
+};
 
 pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+pub(crate) async fn handshake(url: &str) -> Result<Ws, Box<Error>> {
+    connect_async(url)
+        .await
+        .map(|(socket, _)| socket)
+        .map_err(Box::new)
+}
+
+pub(crate) fn transient(error: &Error) -> bool {
+    match error {
+        Error::Io(_)
+        | Error::ConnectionClosed
+        | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake) => true,
+        Error::Http(response) => matches!(response.status().as_u16(), 502..=504),
+        _ => false,
+    }
+}
+
 pub async fn connect(url: &str) -> Result<Ws, String> {
-    let (ws, _) = timeout(WS_TIMEOUT, connect_async(url))
+    timeout(WS_TIMEOUT, handshake(url))
         .await
         .map_err(|_| "Connection timeout")?
-        .map_err(|e| format!("WebSocket error: {e}"))?;
-    Ok(ws)
+        .map_err(|e| format!("WebSocket error: {e}"))
 }
 
 pub async fn send_json(ws: &mut Ws, value: Value) -> Result<(), String> {
