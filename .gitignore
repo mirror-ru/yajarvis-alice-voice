@@ -3,4 +3,6 @@
 # Упаковки плагина
 alice-voice
 /*.zip
+/SHA256SUMS
+/work/
 /build
