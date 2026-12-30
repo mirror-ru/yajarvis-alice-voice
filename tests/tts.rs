@@ -460,6 +460,49 @@ async fn disconnect_cancels_wait_for_first_audio() {
 }
 
 #[tokio::test]
+async fn new_utterance_after_interruption_or_upstream_disconnect() {
+    use tokio::io::AsyncReadExt;
+    for interrupted in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+        let plugin = test_plugin(&config).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut first = request_stream(&plugin).await;
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let req = recv_json(&mut ws).await;
+            send_json(&mut ws, json!({"directive":{"header":{"name":"Speak","refMessageId":req["event"]["header"]["messageId"],"streamId":1}}})).await;
+            send_audio(&mut ws, 1, &[1, 2]).await;
+            let mut response = Vec::new();
+            while !response.ends_with(b"2\r\n\x01\x02\r\n") {
+                assert_ne!(first.read_buf(&mut response).await.unwrap(), 0);
+            }
+            if interrupted {
+                drop(first);
+                finish(ws).await;
+            } else {
+                drop(ws);
+                first.read_to_end(&mut response).await.unwrap();
+                assert!(response.ends_with(b"2\r\n\x01\x02\r\n"));
+            }
+
+            let mut next = request_stream(&plugin).await;
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let request = recv_json(&mut ws).await;
+            assert_ne!(request["event"]["header"]["messageId"], req["event"]["header"]["messageId"]);
+            reply_tts(&mut ws, &request, 1, &[3, 4]).await;
+            response.clear();
+            next.read_to_end(&mut response).await.unwrap();
+            assert!(response.ends_with(b"2\r\n\x03\x04\r\n0\r\n\r\n"));
+            assert!(!response.windows(2).any(|bytes| bytes == [1, 2]));
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn http_delivers_first_chunk_before_synthesis_finishes() {
     use tokio::io::AsyncReadExt;
     let (resume, paused) = tokio::sync::oneshot::channel();
