@@ -77,7 +77,7 @@ struct Connection {
 }
 
 enum Socket {
-    Ready(ws::Ws),
+    Ready(Box<ws::Ws>),
     Connecting(tokio::sync::oneshot::Receiver<ws::Ws>),
 }
 
@@ -131,7 +131,7 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
     };
     let prepared = match cached {
         Some(c) if c.expires > Instant::now() && c.url == job.ws_url => match c.socket {
-            Socket::Ready(socket) => Some(socket),
+            Socket::Ready(socket) => Some(*socket),
             Socket::Connecting(pending) => timeout(PRECONNECT_WAIT, pending)
                 .await
                 .ok()
@@ -272,7 +272,8 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         } else {
             IDLE_TTL
         };
-        store_connection(idle, &mut session, job.ws_url, Socket::Ready(socket), ttl);
+        let cached = Socket::Ready(Box::new(socket));
+        store_connection(idle, &mut session, job.ws_url, cached, ttl);
     }
     Ok(())
 }
