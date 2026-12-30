@@ -85,7 +85,7 @@ fn check_route(route: &Value) -> Result<(), String> {
         return Err(format!("Сеть YaJarvis: {error}"));
     }
     if route["socks"].is_string() {
-        return Err("Для озвучки отключите VPN в настройках плагина «Модель Алиса»".into());
+        return Err("Для озвучки отключите VPN в настройках плагина «Озвучка Яндекс»".into());
     }
     if route.as_object().is_some_and(|map| map.is_empty()) {
         return Ok(());
