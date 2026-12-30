@@ -313,6 +313,17 @@ fn store_connection(
 
 const JOB_TTL: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 16;
+const MAX_ACTIVE: usize = 4;
+const SLOT_WAIT: Duration = Duration::from_millis(200);
+
+async fn acquire_slot(
+    slots: &tokio::sync::Semaphore,
+) -> Result<tokio::sync::SemaphorePermit<'_>, String> {
+    timeout(SLOT_WAIT, slots.acquire())
+        .await
+        .map_err(|_| "Слишком много запросов озвучки")?
+        .map_err(|_| "Плагин остановлен".into())
+}
 
 type Jobs = Arc<Mutex<HashMap<String, (Instant, Job)>>>;
 
@@ -332,7 +343,7 @@ impl Server {
         let port = listener.local_addr()?.port();
         let jobs = Jobs::default();
         let shared = jobs.clone();
-        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        let slots = Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE));
         let http_slots = slots.clone();
         let idle = Idle::default();
         let http_idle = idle.clone();
@@ -344,18 +355,15 @@ impl Server {
                     biased;
                     _ = stopped.changed() => break,
                     _ = clients.join_next(), if !clients.is_empty() => continue,
-                    result = listener.accept() => result,
+                    result = listener.accept(), if clients.len() < MAX_ACTIVE + MAX_PENDING => result,
                 };
                 match accepted {
                     Ok((socket, _)) => {
-                        let Ok(permit) = http_slots.clone().try_acquire_owned() else {
-                            continue;
-                        };
+                        let slots = http_slots.clone();
                         let jobs = shared.clone();
                         let idle = http_idle.clone();
                         clients.spawn(async move {
-                            let _permit = permit;
-                            if let Err(e) = serve(socket, jobs, idle).await {
+                            if let Err(e) = serve(socket, jobs, idle, &slots).await {
                                 eprintln!("[alice-voice] TTS stream: {e}");
                             }
                         });
@@ -424,6 +432,7 @@ impl Server {
 
     pub fn stop(&self) {
         self.shutdown.send_replace(true);
+        self.slots.close();
         self.jobs.lock().unwrap().clear();
         self.idle.lock().unwrap().end_dialog();
     }
@@ -433,10 +442,7 @@ impl Server {
         if *stopped.borrow() {
             return Err("Плагин остановлен".into());
         }
-        let _permit = self
-            .slots
-            .try_acquire()
-            .map_err(|_| "Слишком много запросов озвучки")?;
+        let _permit = acquire_slot(&self.slots).await?;
         tokio::select! {
             _ = stopped.changed() => Err("Плагин остановлен".into()),
             result = buffered(job, &self.idle) => result,
@@ -465,7 +471,12 @@ impl Server {
     }
 }
 
-async fn serve(mut socket: TcpStream, jobs: Jobs, idle: Idle) -> Result<(), String> {
+async fn serve(
+    mut socket: TcpStream,
+    jobs: Jobs,
+    idle: Idle,
+    slots: &tokio::sync::Semaphore,
+) -> Result<(), String> {
     let io = |e: std::io::Error| e.to_string();
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
@@ -496,8 +507,24 @@ async fn serve(mut socket: TcpStream, jobs: Jobs, idle: Idle) -> Result<(), Stri
     };
 
     let (mut reader, mut writer) = socket.split();
+    let permit = tokio::select! {
+        biased;
+        _ = reader.read(&mut buf) => return Ok(()),
+        permit = acquire_slot(slots) => permit,
+    };
+    let _permit = match permit {
+        Ok(permit) => permit,
+        Err(error) => {
+            writer
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .map_err(io)?;
+            return Err(error);
+        }
+    };
     let mut output = Output::Http(&mut writer, false);
     let result = tokio::select! {
+        biased;
         _ = reader.read(&mut buf) => return Ok(()),
         result = synthesize(job, &mut output, &idle) => result,
     };

@@ -345,8 +345,13 @@ async fn oversized_audio_fails_before_end_of_stream() {
 async fn open_stream(
     settings: &std::sync::Arc<tokio::sync::Mutex<Value>>,
 ) -> (StationVoice, tokio::net::TcpStream) {
-    use tokio::io::AsyncWriteExt;
     let plugin = test_plugin(settings).await;
+    let socket = request_stream(&plugin).await;
+    (plugin, socket)
+}
+
+async fn request_stream(plugin: &StationVoice) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
     let response = plugin
         .request("tts.speak", json!({"text":"Привет", "stream":true}))
         .await
@@ -362,7 +367,49 @@ async fn open_stream(
         .write_all(format!("GET /{path} HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
         .await
         .unwrap();
-    (plugin, socket)
+    socket
+}
+
+#[tokio::test]
+async fn overload_preserves_active_streams_and_reuses_released_slot() {
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&config).await;
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let mut active = Vec::new();
+        for _ in 0..4 {
+            let client = request_stream(&plugin).await;
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let req = recv_json(&mut ws).await;
+            active.push((client, ws, req));
+        }
+        let mut rejected = request_stream(&plugin).await;
+        let mut response = Vec::new();
+        rejected.read_to_end(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 503 "));
+
+        let mut waiting = request_stream(&plugin).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(active.pop());
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+        response.clear();
+        waiting.read_to_end(&mut response).await.unwrap();
+        assert!(response.ends_with(b"2\r\n\x01\x02\r\n0\r\n\r\n"));
+        for (mut client, mut ws, req) in active {
+            reply_tts(&mut ws, &req, 1, &[3, 4]).await;
+            response.clear();
+            client.read_to_end(&mut response).await.unwrap();
+            assert!(response.ends_with(b"2\r\n\x03\x04\r\n0\r\n\r\n"));
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
