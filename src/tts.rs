@@ -1,6 +1,7 @@
 use crate::{config::*, text::split_text, ws};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::io::{self, IoSlice};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -38,6 +39,40 @@ enum Output<'a, 'b> {
     Http(&'a mut tokio::net::tcp::WriteHalf<'b>, bool),
 }
 
+async fn write_chunk(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    pcm: &[u8],
+) -> io::Result<()> {
+    let size = format!("{:x}\r\n", pcm.len());
+    let mut parts = [
+        IoSlice::new(size.as_bytes()),
+        IoSlice::new(pcm),
+        IoSlice::new(b"\r\n"),
+    ];
+    let mut remaining = &mut parts[..];
+    while !remaining.is_empty() {
+        let written = writer.write_vectored(remaining).await?;
+        if written == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        IoSlice::advance_slices(&mut remaining, written);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_writes_preserve_http_chunk() {
+    let (mut writer, mut reader) = tokio::io::duplex(4);
+    let mut received = [0; 11];
+    let (write, read) = tokio::join!(
+        write_chunk(&mut writer, b"abcdef"),
+        reader.read_exact(&mut received)
+    );
+    write.unwrap();
+    read.unwrap();
+    assert_eq!(&received, b"6\r\nabcdef\r\n");
+}
+
 impl Output<'_, '_> {
     async fn write(&mut self, pcm: &[u8]) -> Result<(), String> {
         match self {
@@ -53,12 +88,7 @@ impl Output<'_, '_> {
                     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/x-pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.map_err(io)?;
                     *started = true;
                 }
-                socket
-                    .write_all(format!("{:x}\r\n", pcm.len()).as_bytes())
-                    .await
-                    .map_err(io)?;
-                socket.write_all(pcm).await.map_err(io)?;
-                socket.write_all(b"\r\n").await.map_err(io)?;
+                write_chunk(*socket, pcm).await.map_err(io)?;
             }
         }
         Ok(())
