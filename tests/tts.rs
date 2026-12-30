@@ -593,6 +593,38 @@ async fn thinking_opens_one_connection_without_sending_text_and_end_closes_it() 
 }
 
 #[tokio::test]
+async fn expired_preconnect_does_not_block_next_thinking_event() {
+    use tokio::time::{Duration, advance, pause, resume, timeout};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&config).await;
+    let event = json!({"type":"dialog.thinking","engine":"classic","profile":"p1"});
+    plugin.request("event", event.clone()).await.unwrap();
+    let (first, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(first).await.unwrap();
+    futures_util::SinkExt::send(&mut ws, Message::Ping(vec![7]))
+        .await
+        .unwrap();
+    let pong = timeout(Duration::from_secs(2), recv(&mut ws))
+        .await
+        .unwrap();
+    assert_eq!(pong, Message::Pong(vec![7]));
+    pause();
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(21)).await;
+    resume();
+    timeout(Duration::from_secs(2), finish(ws)).await.unwrap();
+    plugin.request("event", event).await.unwrap();
+    let (second, _) = timeout(Duration::from_secs(2), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let ws = tokio_tungstenite::accept_async(second).await.unwrap();
+    plugin.stop();
+    timeout(Duration::from_secs(2), finish(ws)).await.unwrap();
+}
+
+#[tokio::test]
 async fn failed_preconnect_allows_normal_synthesis() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = settings(&format!("ws://{}", listener.local_addr().unwrap()));
@@ -707,9 +739,9 @@ async fn stalled_preconnect_is_abandoned_when_speech_is_ready() {
 }
 
 #[tokio::test]
-async fn dialog_keeps_connection_through_playback_and_releases_it_on_end() {
+async fn dialog_keeps_connection_through_playback_and_after_end() {
     let (settings, server) = mock_server(|mut ws| async move {
-        for id in 1..=2 {
+        for id in 1..=3 {
             let req = recv_json(&mut ws).await;
             reply_tts(&mut ws, &req, id, &[1, 2]).await;
         }
@@ -726,14 +758,13 @@ async fn dialog_keeps_connection_through_playback_and_releases_it_on_end() {
     let request = json!({"text":"Привет"});
     event("dialog.thinking", "p1").await.unwrap();
     plugin.request("tts.speak", request.clone()).await.unwrap();
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(30)).await;
     event("dialog.speaking_end", "p1").await.unwrap();
     event("dialog.ended", "p2").await.unwrap();
-    tokio::time::advance(std::time::Duration::from_secs(50)).await;
-    tokio::time::resume();
-    plugin.request("tts.speak", request).await.unwrap();
+    plugin.request("tts.speak", request.clone()).await.unwrap();
     event("dialog.ended", "p1").await.unwrap();
+    event("dialog.thinking", "p2").await.unwrap();
+    plugin.request("tts.speak", request).await.unwrap();
+    plugin.stop();
     tokio::time::timeout(std::time::Duration::from_secs(2), server)
         .await
         .unwrap()
@@ -778,12 +809,20 @@ async fn completed_synthesis_cannot_restore_connection_after_dialog_ends() {
 }
 
 #[tokio::test]
-async fn connection_survives_a_nine_second_pause_but_expires_after_twenty_seconds() {
+async fn connection_sends_ping_and_survives_idle_until_plugin_stops() {
+    let (ping, received) = tokio::sync::oneshot::channel();
     let (settings, server) = mock_server(|mut ws| async move {
-        for id in 1..=2 {
-            let req = recv_json(&mut ws).await;
-            reply_tts(&mut ws, &req, id, &[1, 2]).await;
-        }
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+        let Message::Ping(payload) = recv(&mut ws).await else {
+            panic!("expected ping")
+        };
+        futures_util::SinkExt::send(&mut ws, Message::Pong(payload))
+            .await
+            .unwrap();
+        ping.send(()).unwrap();
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 2, &[1, 2]).await;
         finish(ws).await;
     })
     .await;
@@ -791,16 +830,68 @@ async fn connection_survives_a_nine_second_pause_but_expires_after_twenty_second
     let request = json!({"text":"Привет"});
     plugin.request("tts.speak", request.clone()).await.unwrap();
     tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(9)).await;
-    tokio::time::resume();
-    plugin.request("tts.speak", request).await.unwrap();
-    tokio::time::pause();
+    tokio::task::yield_now().await;
     tokio::time::advance(std::time::Duration::from_secs(21)).await;
     tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(2), received)
+        .await
+        .unwrap()
+        .unwrap();
+    plugin.request("tts.speak", request).await.unwrap();
+    plugin.stop();
     tokio::time::timeout(std::time::Duration::from_secs(2), server)
         .await
         .unwrap()
         .unwrap();
+}
+
+#[tokio::test]
+async fn missing_pong_reconnects_before_next_utterance() {
+    use tokio::time::{Duration, advance, pause, resume};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&config).await;
+    let (ping, received) = tokio::sync::oneshot::channel();
+    let (connected, ready) = tokio::sync::oneshot::channel();
+    let server = async {
+        let (first, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(first).await.unwrap();
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+        assert!(matches!(recv(&mut ws).await, Message::Ping(_)));
+        ping.send(()).unwrap();
+        // Не читаем дальше и не отправляем Pong.
+        let (next, _) = listener.accept().await.unwrap();
+        let mut next = tokio_tungstenite::accept_async(next).await.unwrap();
+        connected.send(()).unwrap();
+        let req = recv_json(&mut next).await;
+        reply_tts(&mut next, &req, 2, &[3, 4]).await;
+    };
+    let client = async {
+        let request = json!({"text":"Привет"});
+        plugin.request("tts.speak", request.clone()).await.unwrap();
+        pause();
+        tokio::task::yield_now().await;
+        advance(Duration::from_secs(21)).await;
+        received.await.unwrap();
+        for seconds in [6, 2] {
+            advance(Duration::from_secs(seconds)).await;
+            tokio::task::yield_now().await;
+        }
+        resume();
+        tokio::time::timeout(Duration::from_secs(2), ready)
+            .await
+            .unwrap()
+            .unwrap();
+        let result = plugin.request("tts.speak", request).await.unwrap();
+        assert_eq!(audio_of(&result), [3, 4]);
+        plugin.stop();
+    };
+    tokio::time::timeout(Duration::from_secs(35), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

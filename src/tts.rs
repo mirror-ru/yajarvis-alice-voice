@@ -96,63 +96,165 @@ impl Output<'_, '_> {
     }
 }
 
-const IDLE_TTL: Duration = Duration::from_secs(20);
-// YaJarvis ждёт продолжения разговора до 60 с. Запас нужен на доставку событий.
-const DIALOG_TTL: Duration = Duration::from_secs(75);
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+const PRECONNECT_TTL: Duration = Duration::from_secs(20);
+const PONG_WAIT: Duration = Duration::from_secs(5);
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+type Host = jarvis_plugin_sdk::process::HostLink;
 
 struct Connection {
     url: String,
-    socket: Socket,
-    expires: Instant,
-    timer: tokio::task::AbortHandle,
-}
-
-enum Socket {
-    Ready(Box<ws::Ws>),
-    Connecting(tokio::sync::oneshot::Receiver<ws::Ws>),
+    persistent: bool,
+    take: tokio::sync::oneshot::Sender<()>,
+    ready: tokio::sync::oneshot::Receiver<ws::Ws>,
 }
 
 #[derive(Default)]
 struct Session {
     profile: Option<String>,
     generation: u64,
+    host: Option<Host>,
     connection: Option<Connection>,
 }
 
 type Idle = Arc<Mutex<Session>>;
 
 impl Session {
-    fn take_connection(&mut self) -> Option<Connection> {
-        let connection = self.connection.take()?;
-        connection.timer.abort();
-        Some(connection)
+    fn has_connection(&mut self) -> bool {
+        if self.connection.as_ref().is_some_and(|c| c.take.is_closed()) {
+            self.connection = None;
+        }
+        self.connection.is_some()
     }
 
     fn end_dialog(&mut self) {
         self.profile = None;
         self.generation += 1;
-        self.take_connection();
+        if self.connection.as_ref().is_some_and(|c| !c.persistent) {
+            self.connection = None;
+        }
     }
 
     fn event(&mut self, kind: &str, profile: &str) {
         match kind {
-            "dialog.listening" | "dialog.thinking" | "dialog.speaking_start" => {
-                if self.profile.as_deref() != Some(profile) {
-                    self.end_dialog();
-                    self.profile = Some(profile.to_owned());
-                }
-            }
-            "dialog.speaking_end" if self.profile.as_deref() == Some(profile) => {
-                if let Some(connection) = &mut self.connection {
-                    connection.expires = Instant::now() + DIALOG_TTL;
-                }
+            "dialog.listening" | "dialog.thinking" | "dialog.speaking_start"
+                if self.profile.as_deref() != Some(profile) =>
+            {
+                self.end_dialog();
+                self.profile = Some(profile.to_owned());
             }
             "dialog.ended" if self.profile.as_deref() == Some(profile) => self.end_dialog(),
             _ => {}
         }
     }
+
+    fn store(&mut self, url: String, socket: Option<ws::Ws>) {
+        let persistent = socket.is_some();
+        let (take, request) = tokio::sync::oneshot::channel();
+        let (sender, ready) = tokio::sync::oneshot::channel();
+        let host = self.host.clone();
+        tokio::spawn(maintain_socket(url.clone(), socket, host, request, sender));
+        self.connection = Some(Connection {
+            url,
+            persistent,
+            take,
+            ready,
+        });
+    }
 }
 
+async fn check_network(host: Option<&Host>) -> Result<(), String> {
+    if let Some(host) = host {
+        crate::check_route(&host.network().await?)?;
+    }
+    Ok(())
+}
+
+// Пока сокет свободен, только эта задача читает его. При запросе она отдаёт
+// сокет целиком синтезу, а при сбое восстанавливает только соединение.
+async fn maintain_socket(
+    url: String,
+    mut socket: Option<ws::Ws>,
+    host: Option<Host>,
+    mut request: tokio::sync::oneshot::Receiver<()>,
+    mut sender: tokio::sync::oneshot::Sender<ws::Ws>,
+) {
+    let persistent = socket.is_some();
+    let mut backoff = Duration::from_secs(1);
+    let mut requested = false;
+    loop {
+        if socket.is_none() {
+            let connect = async {
+                check_network(host.as_ref()).await?;
+                ws::connect(&url).await
+            };
+            tokio::select! {
+                _ = sender.closed() => return,
+                result = connect => socket = result.ok(),
+            }
+            if socket.is_none() && !persistent {
+                return;
+            }
+        }
+        if let Some(mut ws) = socket.take() {
+            if requested {
+                let _ = sender.send(ws);
+                return;
+            }
+            let mut deadline = Instant::now()
+                + if persistent {
+                    PING_INTERVAL
+                } else {
+                    PRECONNECT_TTL
+                };
+            let mut waiting_for_pong = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut request => {
+                        if result.is_ok() { let _ = sender.send(ws); }
+                        return;
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        if !persistent { return; }
+                        if waiting_for_pong { break; }
+                        let probe = async {
+                            check_network(host.as_ref()).await?;
+                            ws::send(&mut ws, Message::Ping(Vec::new())).await
+                        };
+                        let sent = tokio::select! {
+                            _ = sender.closed() => return,
+                            result = timeout(PONG_WAIT, probe) => result,
+                        };
+                        if !matches!(sent, Ok(Ok(()))) { break; }
+                        waiting_for_pong = true;
+                        deadline = Instant::now() + PONG_WAIT;
+                    }
+                    frame = ws::recv(&mut ws) => match frame {
+                        Ok(Some(Message::Pong(data))) if waiting_for_pong && data.is_empty() => {
+                            waiting_for_pong = false;
+                            deadline = Instant::now() + PING_INTERVAL;
+                            backoff = Duration::from_secs(1);
+                        }
+                        Ok(Some(Message::Close(_)) | None) | Err(_) => break,
+                        _ => {}
+                    },
+                }
+            }
+        }
+        if !persistent || requested {
+            return;
+        }
+        tokio::select! {
+            _ = sender.closed() => return,
+            result = &mut request => {
+                if result.is_err() { return; }
+                requested = true;
+            }
+            _ = tokio::time::sleep(backoff) => backoff = (backoff * 2).min(MAX_BACKOFF),
+        }
+    }
+}
 async fn initial_connection(
     url: &str,
     deadline: Instant,
@@ -183,16 +285,16 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
     let mut retry_available = true;
     let (generation, cached) = {
         let mut session = idle.lock().unwrap();
-        (session.generation, session.take_connection())
+        (session.generation, session.connection.take())
     };
     let prepared = match cached {
-        Some(c) if c.expires > Instant::now() && c.url == job.ws_url => match c.socket {
-            Socket::Ready(socket) => Some(*socket),
-            Socket::Connecting(pending) => timeout(PRECONNECT_WAIT, pending)
+        Some(c) if c.url == job.ws_url => {
+            let _ = c.take.send(());
+            timeout(PRECONNECT_WAIT, c.ready)
                 .await
                 .ok()
-                .and_then(Result::ok),
-        },
+                .and_then(Result::ok)
+        }
         _ => None,
     };
     let mut socket = match prepared {
@@ -342,51 +444,12 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         if generation != session.generation {
             return Ok(());
         }
-        let ttl = if session.profile.is_some() {
-            DIALOG_TTL
-        } else {
-            IDLE_TTL
-        };
-        let cached = Socket::Ready(Box::new(socket));
-        store_connection(idle, &mut session, job.ws_url, cached, ttl);
+        if !session.has_connection() {
+            session.store(job.ws_url, Some(socket));
+        }
     }
     Ok(())
 }
-
-fn store_connection(
-    idle: &Idle,
-    session: &mut Session,
-    url: String,
-    socket: Socket,
-    ttl: Duration,
-) {
-    let expires = Instant::now() + ttl;
-    session.take_connection();
-    let cached = Arc::downgrade(idle);
-    let timer = tokio::spawn(async move {
-        let mut deadline = expires;
-        loop {
-            tokio::time::sleep_until(deadline).await;
-            let Some(idle) = cached.upgrade() else { break };
-            let mut session = idle.lock().unwrap();
-            let Some(connection) = &session.connection else {
-                break;
-            };
-            if connection.expires <= Instant::now() {
-                session.connection = None;
-                break;
-            }
-            deadline = connection.expires;
-        }
-    });
-    session.connection = Some(Connection {
-        url,
-        socket,
-        expires,
-        timer: timer.abort_handle(),
-    });
-}
-
 const JOB_TTL: Duration = Duration::from_secs(60);
 const MAX_PENDING: usize = 16;
 const MAX_ACTIVE: usize = 4;
@@ -463,54 +526,44 @@ impl Server {
         })
     }
 
-    pub fn dialog_event(
-        &self,
-        params: &Value,
-        url: String,
-        host: Option<jarvis_plugin_sdk::process::HostLink>,
-    ) {
+    pub fn dialog_event(&self, params: &Value, url: String) {
         if let (Some(kind), Some(profile)) = (params["type"].as_str(), params["profile"].as_str()) {
             let mut session = self.idle.lock().unwrap();
             session.event(kind, profile);
             if kind != "dialog.thinking"
                 || params["engine"] != "classic"
-                || session.connection.is_some()
+                || session.has_connection()
                 || *self.shutdown.borrow()
             {
                 return;
             }
-            let (mut sender, receiver) = tokio::sync::oneshot::channel();
-            store_connection(
-                &self.idle,
-                &mut session,
-                url.clone(),
-                Socket::Connecting(receiver),
-                IDLE_TTL,
-            );
-            tokio::spawn(async move {
-                let connect = async {
-                    if let Some(host) = host {
-                        crate::check_route(&host.network().await?)?;
-                    }
-                    ws::connect(&url).await
-                };
-                tokio::select! {
-                    _ = sender.closed() => {}
-                    result = connect => {
-                        if let Ok(socket) = result {
-                            let _ = sender.send(socket);
-                        }
-                    }
-                }
-            });
+            session.store(url, None);
         }
     }
 
+    pub(crate) fn set_host(&self, host: Host) {
+        self.idle.lock().unwrap().host = Some(host);
+    }
+
+    pub(crate) async fn check_network(&self) -> Result<(), String> {
+        let host = self.idle.lock().unwrap().host.clone();
+        let result = check_network(host.as_ref()).await;
+        if result.is_err() {
+            self.disconnect();
+        }
+        result
+    }
+
+    pub(crate) fn disconnect(&self) {
+        let mut session = self.idle.lock().unwrap();
+        session.generation += 1;
+        session.connection = None;
+    }
     pub fn stop(&self) {
         self.shutdown.send_replace(true);
         self.slots.close();
         self.jobs.lock().unwrap().clear();
-        self.idle.lock().unwrap().end_dialog();
+        self.disconnect();
     }
 
     pub async fn buffered(&self, job: Job) -> Result<Vec<u8>, String> {

@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use std::sync::RwLock;
 
 pub struct StationVoice {
-    host: Option<jarvis_plugin_sdk::process::HostLink>,
     settings: RwLock<Settings>,
     server: tts::Server,
 }
@@ -19,14 +18,13 @@ pub struct StationVoice {
 impl StationVoice {
     pub fn new(settings: Settings, server: tts::Server) -> Self {
         Self {
-            host: None,
             settings: RwLock::new(settings),
             server,
         }
     }
 
-    pub fn with_host(mut self, host: jarvis_plugin_sdk::process::HostLink) -> Self {
-        self.host = Some(host);
+    pub fn with_host(self, host: jarvis_plugin_sdk::process::HostLink) -> Self {
+        self.server.set_host(host);
         self
     }
 
@@ -42,9 +40,7 @@ impl StationVoice {
         if text.is_empty() {
             return Err("Missing or empty 'text'".into());
         }
-        if let Some(host) = &self.host {
-            check_route(&host.network().await?)?;
-        }
+        self.server.check_network().await?;
         let settings = self.settings();
         let voice = if settings.voice == PROFILE_VOICE {
             params["voice"]
@@ -115,7 +111,12 @@ impl Plugin for StationVoice {
     }
 
     fn configure(&self, settings: Map<String, Value>) {
-        *self.settings.write().unwrap() = Settings::from_map(&settings);
+        let mut current = self.settings.write().unwrap();
+        let next = Settings::from_map(&settings);
+        if current.ws_url != next.ws_url {
+            self.server.disconnect();
+        }
+        *current = next;
     }
 
     fn request(&self, method: &str, params: Value) -> Response<'_> {
@@ -125,8 +126,7 @@ impl Plugin for StationVoice {
                 // Ядро опрашивает плагины о голосовых командах. Для TTS null означает «не обработано».
                 "command" => Ok(Value::Null),
                 "event" => {
-                    self.server
-                        .dialog_event(&params, self.settings().ws_url, self.host.clone());
+                    self.server.dialog_event(&params, self.settings().ws_url);
                     Ok(Value::Null)
                 }
                 "tts.speak" => self.speak(params).await,
