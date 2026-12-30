@@ -313,7 +313,8 @@ async fn close_after_audio_is_not_retried() {
     let err = handle_speak(json!({"text": "Привет."}), &settings)
         .await
         .unwrap_err();
-    assert_eq!(err, "Connection closed by server");
+    assert!(err.contains("часть 1/1, передано 2 байт PCM"), "{err}");
+    assert!(err.ends_with("Connection closed by server"), "{err}");
 }
 
 #[tokio::test]

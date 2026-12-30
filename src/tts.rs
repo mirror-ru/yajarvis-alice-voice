@@ -360,8 +360,20 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                         .map_err(|_| "Таймаут повторного подключения к UniProxy")??;
                     continue 'attempt;
                 }
-                let frame = frame?;
-                match frame.ok_or("Connection closed")? {
+                let frame = frame.and_then(|frame| match frame {
+                    None => Err("Connection closed".into()),
+                    Some(Message::Close(_)) => Err("Connection closed by server".into()),
+                    Some(frame) => Ok(frame),
+                }).map_err(|error| {
+                    if total == 0 {
+                        return error;
+                    }
+                    format!(
+                        "UniProxy: обрыв во время озвучки, часть {}/{}, передано {} байт PCM в этой части: {error}",
+                        index + 1, parts.len(), total
+                    )
+                })?;
+                match frame {
                     Message::Text(t) => {
                         let Ok(v) = serde_json::from_str::<Value>(&t) else {
                             continue;
@@ -424,7 +436,6 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                             attempt_deadline = deadline;
                         }
                     }
-                    Message::Close(_) => return Err("Connection closed by server".into()),
                     _ => {}
                 }
             }
@@ -654,7 +665,16 @@ async fn serve(
     let mut output = Output::Http(&mut writer, false);
     let result = tokio::select! {
         biased;
-        _ = reader.read(&mut buf) => return Ok(()),
+        read = reader.read(&mut buf) => {
+            if matches!(output, Output::Http(_, true)) {
+                match read {
+                    Ok(0) => eprintln!("[alice-voice] YaJarvis закрыл поток до завершения озвучки"),
+                    Err(error) => return Err(format!("Обрыв связи с YaJarvis во время озвучки: {error}")),
+                    Ok(_) => {}
+                }
+            }
+            return Ok(());
+        }
         result = synthesize(job, &mut output, &idle) => result,
     };
     if let Err(error) = result {
