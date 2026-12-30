@@ -626,20 +626,31 @@ async fn failed_preconnect_allows_normal_synthesis() {
 
 #[tokio::test]
 async fn silent_preconnected_socket_is_replaced_before_first_audio() {
+    check_silent_socket(true).await;
+}
+
+#[tokio::test]
+async fn silent_fresh_socket_is_replaced_before_first_audio() {
+    check_silent_socket(false).await;
+}
+
+async fn check_silent_socket(preconnect: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
     let plugin = test_plugin(&config).await;
-    plugin
-        .request(
-            "event",
-            json!({"type":"dialog.thinking","engine":"classic","profile":"p1"}),
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(8), async {
-        let (first, _) = listener.accept().await.unwrap();
-        let mut silent = tokio_tungstenite::accept_async(first).await.unwrap();
+    if preconnect {
+        plugin
+            .request(
+                "event",
+                json!({"type":"dialog.thinking","engine":"classic","profile":"p1"}),
+            )
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let server = tokio::spawn(async move {
+            let (first, _) = listener.accept().await.unwrap();
+            let mut silent = tokio_tungstenite::accept_async(first).await.unwrap();
             let original = recv_json(&mut silent).await;
             finish(silent).await;
             let (second, _) = listener.accept().await.unwrap();

@@ -13,8 +13,8 @@ const FIRST_AUDIO: Duration = Duration::from_secs(25);
 const FIRST_CONNECT: Duration = Duration::from_secs(8);
 // После получения текста ограничиваем ожидание фонового рукопожатия.
 const PRECONNECT_WAIT: Duration = Duration::from_secs(1);
-// Оставляем время на новое подключение, если сохранённый сокет замолчал.
-const REUSED_SOCKET_WAIT: Duration = Duration::from_secs(5);
+// Оставляем время на повтор, если UniProxy принял текст, но не прислал звук.
+const FIRST_BLOCK_WAIT: Duration = Duration::from_secs(3);
 const AUDIO_GAP: Duration = Duration::from_secs(12);
 
 pub struct Job {
@@ -195,7 +195,6 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
         },
         _ => None,
     };
-    let mut reused = prepared.is_some();
     let mut socket = match prepared {
         Some(socket) => socket,
         None => initial_connection(&job.ws_url, deadline, &mut retry_available).await?,
@@ -204,8 +203,8 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
     let parts = split_text(&job.text, CHUNK_CHARS);
     for (index, part) in parts.iter().enumerate() {
         let started = Instant::now();
-        let mut attempt_deadline = if reused && retry_available {
-            deadline.min(Instant::now() + REUSED_SOCKET_WAIT)
+        let mut attempt_deadline = if retry_available {
+            deadline.min(started + FIRST_BLOCK_WAIT)
         } else {
             deadline
         };
@@ -237,6 +236,7 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
                 };
                 if total == 0
                     && retry_available
+                    && Instant::now() < deadline
                     && matches!(frame, Ok(None | Some(Message::Close(_))) | Err(_))
                 {
                     retry_available = false;
@@ -322,7 +322,6 @@ async fn synthesize(job: Job, out: &mut Output<'_, '_>, idle: &Idle) -> Result<(
             if total % 2 != 0 {
                 return Err("Неполный сэмпл PCM16".into());
             }
-            reused = true;
             break;
         }
     }
