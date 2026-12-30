@@ -846,6 +846,48 @@ async fn connection_sends_ping_and_survives_idle_until_plugin_stops() {
 }
 
 #[tokio::test]
+async fn speech_interrupts_reconnect_backoff_after_failed_handshake() {
+    use tokio::time::{Duration, Instant, pause, timeout};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = settings(&format!("ws://{}", listener.local_addr().unwrap()));
+    let plugin = test_plugin(&config).await;
+    let (closed, closing) = tokio::sync::oneshot::channel();
+    let (failed, rejected) = tokio::sync::oneshot::channel();
+    let server = async {
+        let (first, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(first).await.unwrap();
+        let req = recv_json(&mut ws).await;
+        reply_tts(&mut ws, &req, 1, &[1, 2]).await;
+        closing.await.unwrap();
+        ws.close(None).await.unwrap();
+        let (broken, _) = listener.accept().await.unwrap();
+        drop(broken);
+        failed.send(()).unwrap();
+        let (next, _) = listener.accept().await.unwrap();
+        let mut next = tokio_tungstenite::accept_async(next).await.unwrap();
+        let req = recv_json(&mut next).await;
+        reply_tts(&mut next, &req, 2, &[3, 4]).await;
+    };
+    let client = async {
+        let request = json!({"text":"Привет"});
+        plugin.request("tts.speak", request.clone()).await.unwrap();
+        pause();
+        closed.send(()).unwrap();
+        rejected.await.unwrap();
+        // Пока нет запроса, клиент должен выдержать паузу перед следующим подключением.
+        assert!(timeout(Duration::from_millis(500), listener.accept()).await.is_err());
+        let start = Instant::now();
+        let result = plugin.request("tts.speak", request).await.unwrap();
+        assert_eq!(audio_of(&result), [3, 4]);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        plugin.stop();
+    };
+    timeout(Duration::from_secs(15), async { tokio::join!(server, client) })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn missing_pong_reconnects_before_next_utterance() {
     use tokio::time::{Duration, advance, pause, resume};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
